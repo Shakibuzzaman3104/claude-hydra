@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.6.0 — 2026-11-30
+**Antigravity is off by default.** Google's Antigravity terms for personal plans do not support running agy inside third-party coding agents or rotating accounts, and Google is suspending accounts for it, sometimes the whole Google account. Hydra now keeps `agy` out unless you opt in past a warning.
+- `agy` is left out of the default auto pool, onboarding, fallback routes and refuters. `/hydra engines` marks it off by default.
+- Turning it on (`/hydra engines=…,agy`, `/hydra engine=agy`, or `--consent agy` for an Antigravity Lead) shows the account-risk warning and needs the answer "I accept the risk, use Antigravity".
+- A consent given before 2.6.0 no longer counts: an existing pool with `agy` drops it, with a note saying how to opt back in.
+- The Lead cannot add `agy` to a pool by itself; a Head sent there is refused with the reason.
+
 ## 2.5.0 — 2026-11-25
 **Antigravity as the Lead.** Hydra now installs as an Antigravity plugin (`agy plugin install https://github.com/Shakibuzzaman3104/claude-hydra`), so an agy model (Gemini or Claude) leads Heads the way Claude does. Run live on agy 1.5.16: a Gemini Hydrogen Lead sent a Codex Head and a two-Head hunt (Codex and OpenCode), kept working while they ran, and quoted their reports when Antigravity handed them back.
 - An MCP server (`hydra_heads`: `head`, `hunt`, `control`) built from the same engine code as the Claude Code plugin, plus an always-on rule with the Lead policy, generated from `policy.ts`.

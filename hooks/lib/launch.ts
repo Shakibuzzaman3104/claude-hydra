@@ -9,7 +9,7 @@ import { runHead } from '../engines/index'
 import { coolingLines, refreshLimits } from './accounts'
 import { withSummary } from './check'
 import { isHeadEffort } from './effort'
-import { ENGINE_LABEL, engineOf, headModelFor, isAuto, isEngine, isModelFor, modelAlternates, poolOf, resolveHeadEngine } from './engines'
+import { AGY_OFF, ENGINE_LABEL, OPT_IN_ENGINES, engineOf, headModelFor, isAuto, isEngine, isModelFor, modelAlternates, poolOf, resolveHeadEngine } from './engines'
 import type { Engine, Routing } from './engines'
 import { RESUMABLE, clipReport, headName, relativeTo, resumeTarget, strings } from './format'
 import { formatHunt, outsidePathNotes, runHunt } from './hunt'
@@ -48,7 +48,7 @@ export async function prepareHead($: EngineInterface, hydra: HydraMode, e: Reado
     const ready = await preflight($, engine)
     if (ready.problems.length > 0) return { deny: `${ENGINE_LABEL[engine]} is not ready here: ${ready.problems[0]} Pick another engine.` }
   }
-  if (!(await hasConsent($, hydra.headModel, false, engine))) return { deny: NO_CONSENT }
+  if (!(await hasConsent($, hydra.headModel, false, engine))) return { deny: OPT_IN_ENGINES.has(engine) ? AGY_OFF : NO_CONSENT }
   if (routed.isNew && isAuto(hydra)) await updateMode($, mode => (mode ? { ...mode, engines: [...poolOf(mode), engine] } : mode))
   const prior = earlier ? headOptions.get(earlier.id) : undefined
   const check = typeof e.check === 'string' ? e.check.trim() : prior?.check ?? ''
@@ -449,7 +449,7 @@ export async function vetHunt($: EngineInterface, hydra: HydraMode, plan: HuntPl
       if (ready.problems.length > 0) { unready.set(routed.engine, ready.problems[0]!); continue }
     }
     vetted.add(routed.engine)
-    if (!(await hasConsent($, hydra.headModel, false, routed.engine))) return { deny: NO_CONSENT }
+    if (!(await hasConsent($, hydra.headModel, false, routed.engine))) return { deny: OPT_IN_ENGINES.has(routed.engine) ? AGY_OFF : NO_CONSENT }
   }
   if (vetted.size === 0 && unready.size > 0) {
     const [engine, problem] = [...unready][0]!

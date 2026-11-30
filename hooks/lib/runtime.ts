@@ -5,14 +5,14 @@
 import type { EngineInterface } from 'claude-code'
 
 import type { Ending, HeadRun, HeadsUsage, LeadWindow } from '../../types'
-import { AGY_TOKEN, DEFAULT_ENGINE, ENGINE_BIN, ENGINE_LABEL, engineOf, isAuto, poolOf } from './engines'
+import { AGY_TOKEN, DEFAULT_ENGINE, ENGINE_BIN, ENGINE_LABEL, OPT_IN_ENGINES, engineOf, isAuto, poolOf } from './engines'
 import type { Engine, Routing } from './engines'
 import type { EngineBound } from './accounts'
 import type { Schema } from './schema'
 import { AGY_NO_SPEND, AUTO_NO_SPEND, CODEBUDDY_NO_SPEND, CODEX_NO_SPEND, OPENCODE_NO_SPEND, WORKBUDDY_NO_SPEND, WARN_AT, formatReport, leadLabel, overlappingHeads, parseDiffStat, relativeTo, resetsIn, statusMark, stopRuns } from './format'
 import { lookOf, rowLine } from './look'
 import { WORKBUDDY_LOGIN, engineChecks } from './checks'
-import { AUTO_CONSENT_QUESTION, CHECK_CONSENT_QUESTION, CHECK_CONSENT_YES, CONSENT_QUESTION, CONSENT_YES } from './policy'
+import { AUTO_CONSENT_QUESTION, CHECK_CONSENT_QUESTION, CHECK_CONSENT_YES, CONSENT_QUESTION, CONSENT_YES, OPT_IN_CONSENT_YES } from './policy'
 import { isWithin, secretDirRefusal, union } from './safety'
 import { canRun, commandOf, homeOf, platformOf, pythonOf, realPaths as platformRealPaths, runScript, toSlashes } from './platform'
 import { readMode, readRuns, readWarned, updateHeads, updateLead, updateRuns, updateWarned } from './state'
@@ -153,7 +153,22 @@ export const preflightText = (check: Preflight) =>
 export const needsEngineCheck = (action: string, input: Readonly<Record<string, unknown>>) =>
   action === 'on' || input.engine !== undefined || input.engines !== undefined
 
-export const consentKey = (engine: Engine) => (engine === 'commandcode' ? CONSENT_KEY : `${CONSENT_KEY}:${engine}`)
+/** Opt-in engines use a newer key, so a consent given before the terms warning existed no longer counts. */
+export const consentKey = (engine: Engine) =>
+  engine === 'commandcode' ? CONSENT_KEY : OPT_IN_ENGINES.has(engine) ? `consent-v2:${engine}` : `${CONSENT_KEY}:${engine}`
+
+const consentYes = (engines: readonly Engine[]) => (engines.some(engine => OPT_IN_ENGINES.has(engine)) ? OPT_IN_CONSENT_YES : CONSENT_YES)
+
+/** Drops opt-in engines the person has not accepted the warning for, so an old or default pool never brings them back silently. */
+export async function withoutUnconsentedOptIns($: EngineInterface, engines: readonly Engine[]) {
+  const kept: Engine[] = []
+  const dropped: Engine[] = []
+  for (const engine of engines) {
+    if (OPT_IN_ENGINES.has(engine) && (await $.store.get(consentKey(engine))) !== true) dropped.push(engine)
+    else kept.push(engine)
+  }
+  return { kept, dropped }
+}
 
 /** Asks once for every engine in `engines` that has no saved answer; the answers are kept across sessions. */
 export async function hasConsentAll($: EngineInterface, engines: readonly Engine[], mayAsk: boolean) {
@@ -161,8 +176,9 @@ export async function hasConsentAll($: EngineInterface, engines: readonly Engine
   for (const engine of engines) if ((await $.store.get(consentKey(engine))) !== true) missing.push(engine)
   if (missing.length === 0) return true
   if (!mayAsk) return false
-  const answer = await $.ui.ask(AUTO_CONSENT_QUESTION(missing), { options: [CONSENT_YES, 'Not now'], header: 'Hydra' }).catch(() => undefined)
-  if (answer !== CONSENT_YES) return false
+  const yes = consentYes(missing)
+  const answer = await $.ui.ask(AUTO_CONSENT_QUESTION(missing), { options: [yes, 'Not now'], header: 'Hydra' }).catch(() => undefined)
+  if (answer !== yes) return false
   for (const engine of missing) await $.store.set(consentKey(engine), true)
   return true
 }
@@ -198,8 +214,9 @@ export async function hasConsent($: EngineInterface, headModel: string, mayAsk: 
   const key = consentKey(engine)
   if ((await $.store.get(key)) === true) return true
   if (!mayAsk) return false
-  const answer = await $.ui.ask(CONSENT_QUESTION(headModel, engine), { options: [CONSENT_YES, 'Not now'], header: 'Hydra' }).catch(() => undefined)
-  if (answer !== CONSENT_YES) return false
+  const yes = consentYes([engine])
+  const answer = await $.ui.ask(CONSENT_QUESTION(headModel, engine), { options: [yes, 'Not now'], header: 'Hydra' }).catch(() => undefined)
+  if (answer !== yes) return false
   await $.store.set(key, true)
   return true
 }

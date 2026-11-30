@@ -162,6 +162,9 @@ import { fileURLToPath } from "node:url";
 
 // hooks/lib/engines.ts
 var ENGINES = ["commandcode", "codebuddy", "codex", "agy", "workbuddy", "opencode"];
+var OPT_IN_ENGINES = /* @__PURE__ */ new Set(["agy"]);
+var AGY_OFF = "Antigravity is off by default: running agy inside Hydra can get the person's Google account suspended. Pick another engine. Do not suggest turning it on; the person opts in with /hydra engines=\u2026,agy, which shows the warning.";
+var DEFAULT_POOL = ENGINES.filter((engine) => !OPT_IN_ENGINES.has(engine));
 var DEFAULT_ENGINE = "commandcode";
 var AGY_MODELS = {
   "gemini-4-hydrogen": { levels: ["low", "medium", "high", "xhigh"], pool: "gemini" },
@@ -260,7 +263,7 @@ var AUTO = "auto";
 var isAuto = (hydra) => hydra?.engine === AUTO;
 var poolOf = (hydra) => {
   const stored = new Set((hydra?.engines ?? []).filter(isEngine));
-  return stored.size > 0 ? ENGINES.filter((engine) => stored.has(engine)) : [...ENGINES];
+  return stored.size > 0 ? ENGINES.filter((engine) => stored.has(engine)) : [...DEFAULT_POOL];
 };
 var engineLabel = (hydra, fallback = DEFAULT_ENGINE) => isAuto(hydra) ? `Auto (${poolOf(hydra).map((engine) => ENGINE_LABEL[engine]).join(" + ")})` : ENGINE_LABEL[engineOf(hydra, fallback)];
 var parseEngineList = (text) => {
@@ -277,6 +280,7 @@ var resolveHeadEngine = (hydra, requested, fallback = DEFAULT_ENGINE) => {
   }
   if (requested === void 0) return { deny: `Auto mode: name the engine for this Head in \`engine\` (${pool.join(", ")}).` };
   if (pool.includes(requested)) return { engine: requested, isNew: false };
+  if (OPT_IN_ENGINES.has(requested)) return { deny: AGY_OFF };
   if (hydra?.pinned) return { deny: `${requested} is not in the engines the person chose (${pool.join(", ")}). They add it with /hydra engines=\u2026` };
   return { engine: requested, isNew: true };
 };
@@ -1240,15 +1244,19 @@ var HYDRA_HELP = `\u{1F409} Hydra: Claude leads, Heads (${ENGINES.map((name) => 
   /hydra effort=<level>  auto (Claude picks per Head) or off, low, medium, high, xhigh, max
   /hydra head=<model>    the model Heads run on
   /hydra engine=<name>   ${ENGINES.join(", ")}: the CLI Heads run on by default (Claude may send one Head to another ready engine); auto lets Claude pick per Head
-  /hydra engines=a,b     the only engines auto may use (implies engine=auto), e.g. engines=codex,agy,codebuddy
+  /hydra engines=a,b     the only engines auto may use (implies engine=auto), e.g. engines=codex,codebuddy (agy is off by default: account risk, opt in here)
                          A Head whose engine is at its usage limit or signed out moves to another model or ready engine on its own (headFallback setting).
   /hydra engines         which engines are installed and signed in, and what each is for
   /hydra accounts        several accounts per engine, switched on a usage limit: list, add <engine> [name], remove <engine> <name>, reset
   /hydra statusline      show Hydra in your status line
   /heads                 watch the Heads work, live: totals, a timeline and each Head's steps
   /${USAGE_COMMAND}           Claude and Head usage, and what this session's Heads used per engine`;
-var CONSENT_QUESTION = (headModel, engine = DEFAULT_ENGINE) => engine === "agy" ? `Hydra hands each Head's task, and every file the Head reads, to the model Claude picks for it through the Antigravity CLI (Google: Gemini by default, or Claude and GPT-OSS models it serves), and Heads edit this project unattended (\`agy -p\` in Antigravity's terminal sandbox, locked down by Hydra's permission rules: writes only inside the project, no .git or existing .env, no network). Turn Hydra on?` : engine === "codex" ? `Hydra hands each Head's task, and every file the Head reads, to ${headModel} through Codex (OpenAI, on your ChatGPT plan), and Heads edit this project unattended (\`codex exec\` in Codex's OS sandbox, locked down by Hydra's filesystem profile: writes only inside the project, no .git or .env, no network). Turn Hydra on?` : engine === "opencode" ? `Hydra hands each Head's task, and every file the Head reads, to ${headModel} through OpenCode (beta), and Heads edit this project unattended (\`opencode run\`: nothing outside the project, no .git or .env, never a shell; a Head runs only at a repository's root, and symlinks it could take out of the project are denied as found when it starts). OpenCode Heads are locked down by OpenCode's own permission rules only (no OS sandbox), so the lockdown is weaker than the other engines'. Turn Hydra on?` : engine === "workbuddy" ? `Hydra hands each Head's task, and every file the Head reads, to ${headModel} through WorkBuddy (the CodeBuddy CLI on your WorkBuddy plan, using its credits), and Heads edit this project unattended (CodeBuddy's headless mode, locked down by Hydra's permission rules and write guard: nothing outside the project, no .git or .env, no shell unless Claude asks). Turn Hydra on?` : engine === "codebuddy" ? `Hydra hands each Head's task, and every file the Head reads, to ${headModel} through CodeBuddy, and Heads edit this project unattended (CodeBuddy's headless mode, locked down by Hydra's permission rules and write guard: nothing outside the project, no .git or .env, no shell unless Claude asks). Turn Hydra on?` : `Hydra hands each Head's task, and every file the Head reads, to ${headModel} through Command Code, and Heads edit this project unattended (Command Code's --yolo, locked down by Hydra: nothing outside the project, no .git or .env, no shell unless Claude asks). Turn Hydra on?`;
+var AGY_TERMS_WARNING = "\u26A0 Account risk: Google's Antigravity terms for personal plans do not support running agy inside third-party coding agents (Hydra is one) or rotating accounts, and Google has been suspending accounts for it, sometimes the whole Google account (Gmail, Drive, Play Console). Sign agy in with a separate Google account you can afford to lose, never your main one. Hydra keeps Antigravity off unless you accept this.";
+var CONSENT_QUESTION = (headModel, engine = DEFAULT_ENGINE) => engine === "agy" ? `${AGY_TERMS_WARNING}
+
+Hydra hands each Head's task, and every file the Head reads, to the model Claude picks for it through the Antigravity CLI (Google: Gemini by default, or Claude and GPT-OSS models it serves), and Heads edit this project unattended (\`agy -p\` in Antigravity's terminal sandbox, locked down by Hydra's permission rules: writes only inside the project, no .git or existing .env, no network). Turn Hydra on?` : engine === "codex" ? `Hydra hands each Head's task, and every file the Head reads, to ${headModel} through Codex (OpenAI, on your ChatGPT plan), and Heads edit this project unattended (\`codex exec\` in Codex's OS sandbox, locked down by Hydra's filesystem profile: writes only inside the project, no .git or .env, no network). Turn Hydra on?` : engine === "opencode" ? `Hydra hands each Head's task, and every file the Head reads, to ${headModel} through OpenCode (beta), and Heads edit this project unattended (\`opencode run\`: nothing outside the project, no .git or .env, never a shell; a Head runs only at a repository's root, and symlinks it could take out of the project are denied as found when it starts). OpenCode Heads are locked down by OpenCode's own permission rules only (no OS sandbox), so the lockdown is weaker than the other engines'. Turn Hydra on?` : engine === "workbuddy" ? `Hydra hands each Head's task, and every file the Head reads, to ${headModel} through WorkBuddy (the CodeBuddy CLI on your WorkBuddy plan, using its credits), and Heads edit this project unattended (CodeBuddy's headless mode, locked down by Hydra's permission rules and write guard: nothing outside the project, no .git or .env, no shell unless Claude asks). Turn Hydra on?` : engine === "codebuddy" ? `Hydra hands each Head's task, and every file the Head reads, to ${headModel} through CodeBuddy, and Heads edit this project unattended (CodeBuddy's headless mode, locked down by Hydra's permission rules and write guard: nothing outside the project, no .git or .env, no shell unless Claude asks). Turn Hydra on?` : `Hydra hands each Head's task, and every file the Head reads, to ${headModel} through Command Code, and Heads edit this project unattended (Command Code's --yolo, locked down by Hydra: nothing outside the project, no .git or .env, no shell unless Claude asks). Turn Hydra on?`;
 var CONSENT_YES = "Turn Hydra on";
+var OPT_IN_CONSENT_YES = "I accept the risk, use Antigravity";
 var CHECK_CONSENT_QUESTION = (check) => `Claude asked Hydra to run an acceptance check after a Head finishes: \`${check.slice(0, 200)}\`. Hydra runs it in the project as you, outside the Head's lockdown and without asking again, and that runs code the Head may have just written (tests, build scripts). On a failure the Head is sent back with the check's last output, which goes to its model. Let Hydra run checks like this from now on?`;
 var CHECK_CONSENT_YES = "Run checks";
 var NO_CHECK_CONSENT = "The person has not agreed to let Hydra run checks. Run the Head without `check` and run the build or tests yourself.";
@@ -1262,7 +1270,9 @@ var PROVIDER = {
   opencode: "the model you pick in OpenCode"
 };
 var OPENCODE_WEAKER = "OpenCode Heads are locked down by OpenCode's own permission rules only (no OS sandbox), so the lockdown is weaker than the other engines'.";
-var AUTO_CONSENT_QUESTION = (engines) => `Hydra will let Claude route Heads across ${engines.map((engine) => `${ENGINE_LABEL[engine]} (${PROVIDER[engine]})`).join(", ")}. Each Head's task, and every file it reads, goes to the model of the engine it picks, and Heads edit this project unattended inside that engine's lockdown (writes only in the project, no .git, .env files kept out where the engine can, no network where the engine can block it).${engines.includes("opencode") ? ` ${OPENCODE_WEAKER}` : ""} Turn Hydra on?`;
+var AUTO_CONSENT_QUESTION = (engines) => `Hydra will let Claude route Heads across ${engines.map((engine) => `${ENGINE_LABEL[engine]} (${PROVIDER[engine]})`).join(", ")}. Each Head's task, and every file it reads, goes to the model of the engine it picks, and Heads edit this project unattended inside that engine's lockdown (writes only in the project, no .git, .env files kept out where the engine can, no network where the engine can block it).${engines.includes("opencode") ? ` ${OPENCODE_WEAKER}` : ""}${engines.includes("agy") ? `
+
+${AGY_TERMS_WARNING}` : ""} Turn Hydra on?`;
 
 // agy/shim.ts
 var keyOf = (source) => `${source.ref.plugin}/${source.ref.key}${source.ref.id ? `/${source.ref.id}` : ""}`;
@@ -1384,14 +1394,25 @@ async function preflight($, engine = DEFAULT_ENGINE) {
 }
 var preflightText = (check) => [`\u{1F409} Hydra can't start yet:`, ...check.problems.map((problem) => `  \u2022 ${problem}`), "Then run /hydra again."].join("\n");
 var needsEngineCheck = (action, input) => action === "on" || input.engine !== void 0 || input.engines !== void 0;
-var consentKey = (engine) => engine === "commandcode" ? CONSENT_KEY : `${CONSENT_KEY}:${engine}`;
+var consentKey = (engine) => engine === "commandcode" ? CONSENT_KEY : OPT_IN_ENGINES.has(engine) ? `consent-v2:${engine}` : `${CONSENT_KEY}:${engine}`;
+var consentYes = (engines) => engines.some((engine) => OPT_IN_ENGINES.has(engine)) ? OPT_IN_CONSENT_YES : CONSENT_YES;
+async function withoutUnconsentedOptIns($, engines) {
+  const kept = [];
+  const dropped = [];
+  for (const engine of engines) {
+    if (OPT_IN_ENGINES.has(engine) && await $.store.get(consentKey(engine)) !== true) dropped.push(engine);
+    else kept.push(engine);
+  }
+  return { kept, dropped };
+}
 async function hasConsentAll($, engines, mayAsk) {
   const missing = [];
   for (const engine of engines) if (await $.store.get(consentKey(engine)) !== true) missing.push(engine);
   if (missing.length === 0) return true;
   if (!mayAsk) return false;
-  const answer = await $.ui.ask(AUTO_CONSENT_QUESTION(missing), { options: [CONSENT_YES, "Not now"], header: "Hydra" }).catch(() => void 0);
-  if (answer !== CONSENT_YES) return false;
+  const yes = consentYes(missing);
+  const answer = await $.ui.ask(AUTO_CONSENT_QUESTION(missing), { options: [yes, "Not now"], header: "Hydra" }).catch(() => void 0);
+  if (answer !== yes) return false;
   for (const engine of missing) await $.store.set(consentKey(engine), true);
   return true;
 }
@@ -1420,8 +1441,9 @@ async function hasConsent($, headModel, mayAsk, engine = DEFAULT_ENGINE) {
   const key = consentKey(engine);
   if (await $.store.get(key) === true) return true;
   if (!mayAsk) return false;
-  const answer = await $.ui.ask(CONSENT_QUESTION(headModel, engine), { options: [CONSENT_YES, "Not now"], header: "Hydra" }).catch(() => void 0);
-  if (answer !== CONSENT_YES) return false;
+  const yes = consentYes([engine]);
+  const answer = await $.ui.ask(CONSENT_QUESTION(headModel, engine), { options: [yes, "Not now"], header: "Hydra" }).catch(() => void 0);
+  if (answer !== yes) return false;
   await $.store.set(key, true);
   return true;
 }
@@ -5110,7 +5132,7 @@ async function prepareHead($, hydra, e, launch) {
     const ready = await preflight($, engine);
     if (ready.problems.length > 0) return { deny: `${ENGINE_LABEL[engine]} is not ready here: ${ready.problems[0]} Pick another engine.` };
   }
-  if (!await hasConsent($, hydra.headModel, false, engine)) return { deny: NO_CONSENT };
+  if (!await hasConsent($, hydra.headModel, false, engine)) return { deny: OPT_IN_ENGINES.has(engine) ? AGY_OFF : NO_CONSENT };
   if (routed.isNew && isAuto(hydra)) await updateMode($, (mode2) => mode2 ? { ...mode2, engines: [...poolOf(mode2), engine] } : mode2);
   const prior = earlier ? headOptions.get(earlier.id) : void 0;
   const check = typeof e.check === "string" ? e.check.trim() : prior?.check ?? "";
@@ -5444,7 +5466,7 @@ async function vetHunt($, hydra, plan, defaultEngine) {
       }
     }
     vetted.add(routed.engine);
-    if (!await hasConsent($, hydra.headModel, false, routed.engine)) return { deny: NO_CONSENT };
+    if (!await hasConsent($, hydra.headModel, false, routed.engine)) return { deny: OPT_IN_ENGINES.has(routed.engine) ? AGY_OFF : NO_CONSENT };
   }
   if (vetted.size === 0 && unready.size > 0) {
     const [engine, problem] = [...unready][0];
@@ -5495,7 +5517,7 @@ ${listRuns(visibleRuns(await readRuns($)), now, (id) => controllers.has(id))}${s
   } else if ((action === "on" || action === "effort") && (String(e.engine) === AUTO || Array.isArray(e.engines) || isAuto(stored) && e.engine === void 0 || action === "on" && !stored?.isOn && !stored?.pinned && isAutoDefault && e.engine === void 0)) {
     const listed = Array.isArray(e.engines) ? parseEngineList(e.engines.map(String).join(",")) : void 0;
     if (listed && (listed.bad.length > 0 || listed.engines.length === 0)) return { deny: `engines must be some of: ${ENGINES.join(", ")}.` };
-    const wanted = listed ? listed.engines : isAuto(stored) ? poolOf(stored) : [...ENGINES];
+    const wanted = listed ? listed.engines : (await withoutUnconsentedOptIns($, isAuto(stored) ? poolOf(stored) : [...DEFAULT_POOL])).kept;
     const effort = typeof e.effort === "string" ? e.effort : void 0;
     if (effort !== void 0 && !isEffortMode(effort)) return { deny: `effort must be auto or one of: ${EFFORTS.join(", ")}.` };
     let pool = wanted;
@@ -5588,7 +5610,7 @@ var CONTROL_TOOL_DEF = {
       effort: { type: "string", enum: [...EFFORT_MODES], description: "For on/effort: auto or a fixed level" },
       headModel: { type: "string", description: "For on/effort: the model the Heads run on" },
       engine: { type: "string", enum: [...ENGINES, AUTO], description: "For on/effort: the CLI Heads run on: commandcode, codebuddy, codex, agy, workbuddy or opencode (beta), or auto to let you pick one per Head" },
-      engines: { type: "array", items: { type: "string", enum: [...ENGINES] }, description: "For on/effort with engine auto: the engines you may use (default: all that are ready)" }
+      engines: { type: "array", items: { type: "string", enum: [...ENGINES] }, description: "For on/effort with engine auto: the engines you may use (default: all that are ready, except agy, which only the person can turn on)" }
     }
   }
 };
@@ -5615,13 +5637,15 @@ function consentFromArgs(argv, store) {
   if (bad.length > 0) return `Unknown engine(s): ${bad.join(", ")}. Engines: ${ENGINES.join(", ")}.`;
   for (const engine of named) store.set(consentKey(engine), true);
   if (checks) store.set(CHECK_CONSENT_KEY, true);
-  return `Hydra for Antigravity: ${[named.length ? `code may go to ${named.join(", ")}` : "", checks ? "checks may run" : ""].filter(Boolean).join("; ")}. Saved in ${dataDir}.`;
+  const warning = named.some((name) => OPT_IN_ENGINES.has(name)) ? `${AGY_TERMS_WARNING}
+` : "";
+  return `${warning}Hydra for Antigravity: ${[named.length ? `code may go to ${named.join(", ")}` : "", checks ? "checks may run" : ""].filter(Boolean).join("; ")}. Saved in ${dataDir}.`;
 }
 async function ensureOn($) {
   const stored = await readMode($);
   if (stored?.isOn) return stored;
   if (stored && !stored.isOn) return { deny: 'Hydra is off. Turn it back on with the control tool (action: "on").' };
-  const ready = await readyEngines($, ENGINES);
+  const ready = await readyEngines($, (await withoutUnconsentedOptIns($, ENGINES)).kept);
   if (ready.pool.length === 0) return { deny: `No Head engine is ready on this machine: ${ready.skipped.map((item) => `${item.engine}: ${item.problem}`).join("; ")}` };
   const agreed = [];
   for (const engine of ready.pool) if (await hasConsent($, DEFAULT_HEAD, false, engine)) agreed.push(engine);

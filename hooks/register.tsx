@@ -13,7 +13,7 @@ import { sweepOpenCodeFiles } from './engines/opencode'
 import { coolingLines, isStrategy, timeOf, parseAccountsArgs, runAccountsCommand, setAccountStrategy } from './lib/accounts'
 import { EFFORTS, effortModeOf, isEffortMode } from './lib/effort'
 import type { EffortMode } from './lib/effort'
-import { AUTO, DEFAULT_ENGINE, ENGINES, ENGINE_LABEL, engineLabel, engineOf, headModelFor, isAuto, isEngine, isModelFor, parseEngineList, poolOf } from './lib/engines'
+import { AUTO, DEFAULT_ENGINE, DEFAULT_POOL, ENGINES, ENGINE_LABEL, OPT_IN_ENGINES, engineLabel, engineOf, headModelFor, isAuto, isEngine, isModelFor, parseEngineList, poolOf } from './lib/engines'
 import type { Engine } from './lib/engines'
 import { REPORT_HEAD, isLive, reportContext, reportNotice, stopRuns } from './lib/format'
 import { parseHunt } from './lib/hunt'
@@ -24,7 +24,7 @@ import type { Launch } from './lib/launch'
 import { planOnboarding, setupCard, takeWelcome, onlyReadyNote } from './lib/onboarding'
 import { pauseOneSecond } from './lib/platform'
 import { HYDRA_HELP, HYDRA_POLICY, ROUTES, STATUSLINE_HELP, SURGE_LABEL, SURGE_OFF_HINT, SURGE_POLICY, parseHydraArgs } from './lib/policy'
-import { announceEnding, backgroundJobs, controllers, createReplyBox, hasConsent, hasConsentAll, pendingPrompts, preflight, preflightText, readyEngines, refreshHeads, refreshStatus, setConfiguredEngine, storeLead, sweepStatusFiles, waitForResult } from './lib/runtime'
+import { announceEnding, backgroundJobs, controllers, createReplyBox, hasConsent, hasConsentAll, pendingPrompts, preflight, preflightText, readyEngines, refreshHeads, refreshStatus, withoutUnconsentedOptIns, setConfiguredEngine, storeLead, sweepStatusFiles, waitForResult } from './lib/runtime'
 import type { HeadResult } from './lib/runtime'
 import { setExtraHomeRead } from './lib/safety'
 import { schemaProblem } from './lib/schema'
@@ -108,7 +108,7 @@ async function engineNoteFor($: EngineInterface, hydra: HydraMode, configured: E
   if (engineNote && engineNote.signature === signature && now - engineNote.at < ENGINE_NOTE_MS) return engineNote.text
   const missing: Engine[] = []
   for (const engine of ENGINES) {
-    if (pool.includes(engine)) continue
+    if (pool.includes(engine) || OPT_IN_ENGINES.has(engine)) continue
     if ((await preflight($, engine)).problems.length > 0) continue
     if (!(await hasConsent($, hydra.headModel, false, engine))) missing.push(engine)
   }
@@ -246,7 +246,7 @@ export const register: Register = (on, options) => {
       const lines = ['🐉 Engines (what each is for; /hydra engine=auto lets Claude pick per Head):']
       for (const name of ENGINES) {
         const check = await preflight($, name)
-        lines.push(`  ${check.problems.length === 0 ? '✓' : '✗'} ${name} (${ENGINE_LABEL[name]}) — ${ROUTES[name]}`, ...check.problems.map(problem => `      ${problem}`))
+        lines.push(`  ${check.problems.length === 0 ? '✓' : '✗'} ${name} (${ENGINE_LABEL[name]})${OPT_IN_ENGINES.has(name) ? ' [off by default: can get your Google account suspended; opt in with engines=…,agy]' : ''} — ${ROUTES[name]}`, ...check.problems.map(problem => `      ${problem}`))
       }
       if (isAuto(stored) && current.isOn) lines.push(`Now: auto, pool ${poolOf(stored).join(', ')}.`)
       else if (current.isOn) lines.push(`Now: ${engineLabel(current, defaultEngine)}.`)
@@ -284,7 +284,10 @@ export const register: Register = (on, options) => {
     const plannedPool = planned?.plan.kind === 'auto' ? planned.plan.pool : undefined
     const plannedEngine = planned?.plan.kind === 'fixed' ? planned.plan.engine : undefined
     if (engine === AUTO || engines !== undefined || keepsAuto || plannedPool) {
-      const parsed = engines !== undefined ? parseEngineList(engines) : { engines: plannedPool ?? (keepsAuto ? poolOf(stored) : [...ENGINES]), bad: [] as string[] }
+      const implied = engines === undefined ? await withoutUnconsentedOptIns($, plannedPool ?? (keepsAuto ? poolOf(stored) : [...DEFAULT_POOL])) : undefined
+      const parsed = engines !== undefined ? parseEngineList(engines) : { engines: implied!.kept, bad: [] as string[] }
+      const optInNote = implied?.dropped.length ? `\n⚠ ${implied.dropped.map(name => ENGINE_LABEL[name]).join(', ')} left out: off by default because it can get your Google account suspended. Opt in with /hydra engines=…,${implied.dropped.join(',')}.` : ''
+      if (implied && implied.kept.length === 0) return { text: `🐉 Hydra stays off: the only engine left is ${implied.dropped.join(', ')}, which is off by default because it can get your Google account suspended. Opt in with /hydra engines=${implied.dropped.join(',')}, or set up another engine (/hydra engines).` }
       if (parsed.bad.length > 0) return { text: `Unknown engine "${parsed.bad[0]}". Use ${ENGINES.join(', ')}.` }
       if (parsed.engines.length === 0) return { text: 'engines= needs at least one of: ' + ENGINES.join(', ') + '.' }
       const ready = await readyEngines($, parsed.engines)
@@ -298,7 +301,7 @@ export const register: Register = (on, options) => {
       const autoHint = leadModel && !autoModel.toLowerCase().includes(leadModel) ? ` Run /model ${leadModel} to switch the Lead.` : ''
       const left = plannedPool ? '' : ready.skipped.map(item => `\n⚠ ${ENGINE_LABEL[item.engine]} left out: ${item.problem}`).join('')
       const autoEffort = nextAuto.effort === 'auto' ? 'effort auto (Lead picks low to max)' : `effort ${nextAuto.effort}`
-      const autoText = `🐉 Hydra on · Lead ${autoModel} · Heads on ${engineLabel(nextAuto, defaultEngine)}, Claude picks the engine per Head · ${autoEffort}${surgeText}. /heads to watch, /hydra engines for what each is for, /hydra off to stop.${autoHint}${left}${ready.warnings.map(warning => `\n⚠ ${warning}`).join('')}${await takeWelcome($)}`
+      const autoText = `🐉 Hydra on · Lead ${autoModel} · Heads on ${engineLabel(nextAuto, defaultEngine)}, Claude picks the engine per Head · ${autoEffort}${surgeText}. /heads to watch, /hydra engines for what each is for, /hydra off to stop.${autoHint}${left}${ready.warnings.map(warning => `\n⚠ ${warning}`).join('')}${optInNote}${await takeWelcome($)}`
       if (task) {
         if (isWorkerRunning) pendingPrompts.push(task)
         else return { text: autoText, context: [task] }
