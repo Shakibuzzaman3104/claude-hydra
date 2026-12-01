@@ -159,7 +159,7 @@ def test_compare_reports_a_snapshot_file_put_back_to_head(tmp_path):
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
-def test_compare_reports_a_tracked_file_edited_and_put_back_after_since(tmp_path):
+def test_compare_ignores_clean_files_written_after_since(tmp_path):
     root = tmp_path / "repo"
     write(root / "clean.txt", "one", mtime=OLD)
     git(root, "init", "-q")
@@ -170,13 +170,13 @@ def test_compare_reports_a_tracked_file_edited_and_put_back_after_since(tmp_path
     write(root / "clean.txt", "the Head's edit")
     git(root, "checkout", "--", "clean.txt")
     result = compare(saved, since, root)
-    assert relative(result["restored"], root) == ["clean.txt"]
+    assert result["restored"] == []
     assert result["reverted"] == []
     assert result["overwritten"] == []
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
-def test_compare_counts_a_deleted_snapshot_file_as_reverted(tmp_path):
+def test_compare_counts_a_deleted_snapshot_file_as_deleted(tmp_path):
     root = tmp_path / "repo"
     write(root / "tracked.txt", "one", mtime=OLD)
     git(root, "init", "-q")
@@ -186,8 +186,23 @@ def test_compare_counts_a_deleted_snapshot_file_as_reverted(tmp_path):
     saved = snapshot_file(tmp_path / "snapshot.json", snapshot(root))
     (root / "tracked.txt").unlink()
     result = compare(saved, time.time() - 60, root)
-    assert relative(result["reverted"], root) == ["tracked.txt"]
+    assert relative(result["deleted"], root) == ["tracked.txt"]
+    assert result["reverted"] == []
     assert result["overwritten"] == []
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+def test_compare_ignores_snapshot_edits_committed_during_the_run(tmp_path):
+    root = tmp_path / "repo"
+    write(root / "tracked.txt", "one")
+    git(root, "init", "-q")
+    git(root, "add", ".")
+    git(root, "commit", "-q", "-m", "init")
+    write(root / "tracked.txt", "lead edit")
+    saved = snapshot_file(tmp_path / "snapshot.json", snapshot(root))
+    git(root, "add", ".")
+    git(root, "commit", "-q", "-m", "lead edit")
+    assert compare(saved, time.time() - 60, root) == {"overwritten": [], "reverted": [], "deleted": [], "restored": []}
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")

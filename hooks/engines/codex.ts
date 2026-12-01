@@ -57,8 +57,10 @@ export type CodexState = {
 
 export const newCodexState = (): CodexState => ({ calls: new Map(), files: new Set(), denied: [], turns: 0, inputTokens: 0, outputTokens: 0, finalText: '', isCompleted: false })
 
+export const codexTouched = (cwd: string, touched: string[], state: CodexState) => union(touched, [...state.files].map(file => relativeTo(cwd, file)))
+
 const codexToolOf = (item: CodexItem) =>
-  item.type === 'mcp_tool_call' ? `${item.server ?? 'mcp'}.${item.tool ?? 'tool'}` : CODEX_TOOLS[item.type ?? '']
+  item.type === 'mcp_tool_call' ? `${item.server ?? 'mcp'}.${item.tool ?? 'tool'}` : CODEX_TOOLS[item.type ?? ''] ?? item.type
 
 /**
  * Folds one line of `codex exec --json` into `state` and returns the live-view events it stands for. Codex does not number
@@ -79,10 +81,10 @@ export const foldCodexRow = (row: CodexRow, state: CodexState): StreamEvent[] =>
     const item = row.item
     const isDone = row.type === 'item.completed'
     if (item.type === 'reasoning') events.push({ type: 'thinking_start' })
-    else if (item.type === 'agent_message' && isDone && typeof item.text === 'string') state.finalText = item.text
+    else if (item.type === 'agent_message') { if (isDone && typeof item.text === 'string') state.finalText = item.text }
     else {
       const tool = codexToolOf(item)
-      const id = item.id
+      const id = item.id ?? `codex-${state.turns}`
       if (tool && id) {
         if (!state.calls.has(id)) {
           const input: Record<string, unknown> = item.type === 'command_execution' ? { command: item.command ?? '' }
@@ -171,7 +173,7 @@ export const codexArgs = (a: RoundArgs & { filesystem: string; baseUrl?: string 
     '-c', 'default_permissions="hydra"', '-c', `permissions.hydra.filesystem=${a.filesystem}`, '-c', 'approval_policy="never"']
   if (a.effort) args.push('-c', `model_reasoning_effort=${tomlString(codexEffort(a.effort))}`)
   if (a.baseUrl) args.push('-c', `openai_base_url=${tomlString(a.baseUrl)}`)
-  args.push('--', ...(a.resume ? [a.resume] : []), a.prompt)
+  args.push('--', ...(a.resume ? [a.resume] : []), `${a.prompt}\nSkills you cannot read are unavailable here; never block on one unless the task names it.`)
   return args
 }
 
@@ -185,6 +187,7 @@ async function runRoundCodex(
   state.finalText = ''
   state.failure = undefined
   state.isCompleted = false
+  state.calls.clear()
   const turnsBefore = state.turns
   let isCapped = false
   const { errors, exit } = await pump($, codexArgs(argv), argv.cwd, signal, async line => {
@@ -411,11 +414,12 @@ async function runCodexRounds($: EngineInterface, head: CodexHead, filesystem: s
   const tokens = tokensText(state.inputTokens, state.outputTokens)
   const isDone = ending === 'done'
   const stopped = outer.aborted ? stopReason(outer) : undefined
-  await setRun($, id, {
+  await setRun($, id, run => ({
     state: isDone ? 'done' : 'failed', turns: state.turns, tokens, endedAt, ending, sessionId,
     files: files.map(file => relativeTo(cwd, file)), summary: summaryOf(round.finalText),
+    touched: codexTouched(cwd, run.touched ?? [], state),
     activity: endActivity(ended, { maxTurns, minutes, stopped }),
-  })
+  }))
   void refreshHeads($)
 
   const text = formatReport({

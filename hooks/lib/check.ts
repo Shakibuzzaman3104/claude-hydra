@@ -11,8 +11,7 @@ import { platformOf, realPaths } from './platform'
 /** How many times a Head is sent back after a failed check before Hydra hands the failure to the Lead. */
 export const CHECK_FIX_ROUNDS = 2
 
-/** `$.process.run` waits ten minutes at most, so a check can never run longer. */
-export const CHECK_MAX_MINUTES = 10
+export const CHECK_MAX_MINUTES = 30
 export const CHECK_DEFAULT_MINUTES = 10
 
 const TAIL_LINES = 60

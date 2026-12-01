@@ -137,7 +137,7 @@ test('a JSON retry of a Head is not reported as another Head beside it', () => {
 
 test('shows deleted new snapshot files on a plain line without a warning', () => {
   const text = report({ deleted: ['/p/src/temp.ts', '/p/src/draft.ts'] })
-  expect(text).toContain('deleted (were new, never committed): src/temp.ts, src/draft.ts')
+  expect(text).toContain('deleted during this Head (had uncommitted edits or were new at the start): src/temp.ts, src/draft.ts')
   expect(text).not.toContain('⚠ put back to the committed version')
 })
 

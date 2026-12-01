@@ -53,7 +53,7 @@ type GuardHook = { matcher?: string; hooks: { type: 'command'; command: string; 
 
 /** A running Head the rules file is kept for: `key` is `<session id>/<head id>`, `until` when it must have ended. */
 export type HeadEntry = HeadNeeds & { key: string; until: number }
-type HeadSettings = { managedBy?: string; hydraHeads?: HeadEntry[]; permissions?: Permissions; hooks?: { PreToolUse: GuardHook[] } }
+type HeadSettings = { managedBy?: string; hydraHeads?: HeadEntry[]; hydraTasteExisted?: boolean; permissions?: Permissions; hooks?: { PreToolUse: GuardHook[] } }
 
 /**
  * Hydra's rules for Heads run under --yolo: deny rules are the only thing yolo honours, so every write outside the
@@ -228,6 +228,7 @@ async function writeRulesNow($: EngineInterface, cwd: string): Promise<string | 
   const path = rulesPath(cwd)
   const strict = (await platformOf($)) === 'windows'
   let inFile: HeadEntry[] = []
+  let tasteExisted: boolean | undefined
   if (await $.fs.exists(path)) {
     let existing: HeadSettings
     try {
@@ -237,16 +238,25 @@ async function writeRulesNow($: EngineInterface, cwd: string): Promise<string | 
     }
     if (existing.managedBy !== OWNER) return RULES_TAKEN
     inFile = Array.isArray(existing.hydraHeads) ? existing.hydraHeads : []
+    tasteExisted = existing.hydraTasteExisted
   }
   const heads = mergeHeads(inFile, [...(projects.get(cwd)?.values() ?? [])], await $.session.id(), await $.clock.now())
   if (heads.length === 0) {
     searchOff.delete(cwd)
     if (await $.fs.exists(path)) await removeFile($, path)
     if (strict) await removeFile($, policyPath(cwd)).catch(() => undefined)
+    const taste = `${cwd.replace(/\/$/, '')}/.commandcode/taste`
+    const tasteFile = `${taste}/taste.md`
+    if (tasteExisted === false) {
+      const contents = await $.fs.read(tasteFile).catch(() => undefined)
+      if (contents === '') await removeFile($, tasteFile).catch(() => undefined)
+      await removeFile($, taste, true).catch(() => undefined)
+    }
     await removeFile($, `${cwd.replace(/\/$/, '')}/.commandcode`, true).catch(() => undefined)
     return undefined
   }
   const writeDirs = writeDirsOf(heads)
+  tasteExisted ??= await $.fs.exists(`${cwd.replace(/\/$/, '')}/.commandcode/taste`)
   const home = await homeOf($)
   let settings: HeadSettings
   if (strict) {
@@ -263,7 +273,7 @@ async function writeRulesNow($: EngineInterface, cwd: string): Promise<string | 
     const outsideDeny = await outsideDenyRules($, [cwd, ...writeDirs])
     settings = headSettings(heads, outsideDeny, Boolean(envFile), guardCommand($.plugin.root, cwd, writeDirs), home)
   }
-  await writeAtomically($, path, JSON.stringify({ ...settings, hydraHeads: heads }, null, 2) + '\n')
+  await writeAtomically($, path, JSON.stringify({ ...settings, hydraHeads: heads, hydraTasteExisted: tasteExisted }, null, 2) + '\n')
   const exclude = await $.process.run(['git', '-C', cwd, 'rev-parse', '--git-path', 'info/exclude']).catch(() => null)
   if (exclude?.exitCode === 0) {
     const file = exclude.stdout.trim().replace(/\\/g, '/')
@@ -347,6 +357,7 @@ export async function runRound(
   return {
     finalText: streamedText ?? (matched ? String(final?.finalText ?? '') : ''),
     sessionId: own,
+    startedSession: started,
     subtype: matched && typeof final?.subtype === 'string' ? final.subtype : undefined,
     code: exit.code,
     signal: exit.signal,
@@ -358,7 +369,7 @@ export const commandcodeStall = (call?: StreamEvent, cwd = '') =>
   `stalled: no output for 10 min${call ? ` while running ${describeTool(call.toolName === 'Shell' ? 'shell_command' : call.toolName ?? 'tool', call.input, cwd)}` : ''}`
 
 /** Runs a round at `effort`; if the model refuses that level, reruns once at its nearest supported one. */
-async function runRoundAt(
+export async function runRoundAt(
   $: EngineInterface,
   argv: RoundArgs,
   signal: AbortSignal,
@@ -366,11 +377,40 @@ async function runRoundAt(
   onSession: (sessionId: string) => Promise<void>,
 ): Promise<Round & { effort?: string }> {
   const round = await runRound($, argv, signal, onEvent, onSession)
-  if (round.sessionId || !argv.effort || signal.aborted || round.signal === 'idle') return { ...round, effort: argv.effort }
+  if (round.startedSession || !argv.effort || signal.aborted || round.signal === 'idle') return { ...round, effort: argv.effort }
   if (/no reasoning effort/i.test(round.errors)) return { ...(await runRound($, { ...argv, effort: undefined }, signal, onEvent, onSession)), effort: undefined }
   const effort = /Unknown effort/i.test(round.errors) ? nearestEffort(argv.effort, supportedEfforts(round.errors)) : undefined
   if (!effort || effort === argv.effort) return { ...round, effort: argv.effort }
   return { ...(await runRound($, { ...argv, effort }, signal, onEvent, onSession)), effort }
+}
+
+export const TEMP_RULE = '\nTemporary files go in the project (cwd) or a writeDirs folder, never the engine scratchpad or /tmp, which are denied.'
+const NETWORK_ERROR = 'Unable to connect to the API'
+
+export const commandcodeEfforts = () => {
+  const mapped = new Map<string, string | undefined>()
+  return {
+    requested: (effort: string) => nearestEffort(effort, ['off', 'low', 'high', 'max'])!,
+    get: (effort: string) => mapped.has(effort) ? mapped.get(effort) : effort,
+    set: (effort: string, actual: string | undefined) => mapped.set(effort, actual),
+  }
+}
+
+export async function retryNetwork(
+  round: RoundSpec, signal: AbortSignal, turns: () => number,
+  run: (round: RoundSpec) => Promise<Round & { effort?: string }>,
+  sleep: (ms: number, signal: AbortSignal) => Promise<unknown>,
+  retried: () => void,
+) {
+  const before = turns()
+  let result = await run(round)
+  for (let attempt = 1; attempt <= 2 && result.code === 6 && result.signal !== 'idle' && result.errors.includes(NETWORK_ERROR) && result.sessionId && !signal.aborted && turns() - before < round.maxTurns; attempt++) {
+    await Promise.resolve(sleep(attempt * 30_000, signal)).catch(() => undefined)
+    if (signal.aborted || turns() - before >= round.maxTurns) break
+    retried()
+    result = await run({ ...round, prompt: 'The network cut you off; continue where you stopped.', maxTurns: round.maxTurns - (turns() - before), resume: result.sessionId })
+  }
+  return result
 }
 
 /** A Head on Command Code: the project's shared rules file, then rounds until it reports HEAD DONE. */
@@ -419,17 +459,25 @@ async function runLockedHead(
   let turns = 0
   const labels = new Map<string, string>()
   const counter = createCallCounter()
+  const mapped = commandcodeEfforts()
+  let networkRetries = 0
   const onEvent = async (event: StreamEvent) => {
     counter.see(event)
     if (event.type === 'turn_end') turns++
     await setRun($, id, run => applyEvent(run, event, labels, cwd))
   }
   const runRound = async (round: RoundSpec, signal: AbortSignal) => {
-    const effort = await effortNow()
-    await setRun($, id, { effort })
-    const ran = await runRoundAt($, { ...round, model, cwd, addDirs, effort }, signal, onEvent, sessionId => setRun($, id, { sessionId }))
-    if (ran.effort !== effort) await setRun($, id, { effort: ran.effort })
-    return ran
+    const requested = mapped.requested(await effortNow())
+    return retryNetwork(round, signal, () => turns, async spec => {
+      const effort = mapped.get(requested)
+      await setRun($, id, { effort })
+      const ran = await runRoundAt($, { ...spec, prompt: spec.prompt + TEMP_RULE, model, cwd, addDirs, effort }, signal, onEvent, sessionId => setRun($, id, { sessionId }))
+      if (ran.effort !== effort) {
+        mapped.set(requested, ran.effort)
+        await setRun($, id, { effort: ran.effort })
+      }
+      return ran
+    }, (ms, retrySignal) => $.clock.sleep(ms, { signal: retrySignal }), () => { networkRetries++ })
   }
 
   const startedAt = await $.clock.now()
@@ -464,6 +512,6 @@ async function runLockedHead(
     finalText: round.finalText, exit: exitOf({ ...ended, ending }, { minutes, stopped }), errors: round.errors,
     rulesNote, writeDirs: head.writeDirs,
     reverted: edits.reverted, deleted: edits.deleted, restored: edits.restored, overwritten: edits.overwritten, alsoRan: edits.alsoRan,
-  })
+  }) + (networkRetries ? `\nnetwork: retried ${networkRetries} time(s) after 'Unable to connect to the API'` : '')
   return { text, fullText: round.finalText, isDone, failure: isDone ? undefined : round.errors, files: report.files, ending, sessionId }
 }

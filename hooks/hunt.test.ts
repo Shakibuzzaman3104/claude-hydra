@@ -70,7 +70,6 @@ test('outside path notes skip globs and punctuation and follow spaces to a real 
   const p = plan({ shared: 'Use /** and /repo/*.ts and /v1/me/photo and /e and "/bin/sh" and /Volumes/My Files/x.' })
   const paths = new Set(['/repo/*.ts', '/bin/sh', '/Volumes/My Files/x'])
   expect(await outsidePathNotes(p, '/repo', async path => paths.has(path))).toEqual([
-    "note: /bin/sh is outside every Head's folders; pass it in addDirs to let them read it",
     "note: /Volumes/My Files/x is outside every Head's folders; pass it in addDirs to let them read it",
   ])
 })
@@ -95,7 +94,8 @@ test('status distinguishes all endings and invalid results', async () => {
   expect(statusOf(ran({ isDone: false, ending: 'blocked' }), false)).toBe('blocked')
   for (const ending of ['capped', 'timeout', 'stalled']) expect(statusOf(ran({ isDone: false, ending }), false)).toBe('unfinished')
   expect(statusOf(ran({ isDone: false }), false)).toBe('failed')
-  for (const ending of ['blocked', 'capped', 'timeout', 'stalled']) expect(statusOf(ran({ isDone: false, ending, data: {} }), true)).toBe('partial')
+  expect(statusOf(ran({ isDone: false, ending: 'blocked', data: {} }), true)).toBe('blocked')
+  for (const ending of ['capped', 'timeout', 'stalled']) expect(statusOf(ran({ isDone: false, ending, data: {} }), true)).toBe('partial')
 })
 
 test('a Head that did not finish but passed its check is done with a note', async () => {
@@ -321,5 +321,35 @@ test('a Head that stayed where it started shows no asked line', async () => {
 test('long formatted results fit and point to the full report', async () => {
   const text = formatHunt({ name: 'x', outcomes: [outcome({ data: 'x'.repeat(5000), reportPath: '/report' })], missing: [] }, 200)
   expect(text.length).toBeLessThanOrEqual(200)
-  expect(text).toContain('… cut: read the full report at /report')
+  expect(text).toContain('… cut (2 more lines): read the full report at /report')
+})
+
+test('blocked data, actual names, file scope and admissions appear in the hunt', async () => {
+  const p = plan({ heads: [{ name: 'one', task: 'work', cwd: '/repo', files: ['a'] }] })
+  const blocked = await runHunt(fake(p, { one: ran({ id: 'one-2', cwd: '/repo', isDone: false, ending: 'blocked', summary: 'Missing credentials\nHEAD BLOCKED', data: {}, files: ['/repo/a', '/repo/b'] }) }).steps)
+  const text = formatHunt(blocked)
+  expect(text).toContain('## one-2 · author · blocked')
+  expect(text).toContain('BLOCKED: Missing credentials')
+  expect(text).toContain('data (from a blocked Head, not a result): {}')
+  expect(text).toContain('⚠ beyond its files (1): b')
+  const report = (summary: string) => formatHunt({ name: 'x', outcomes: [outcome({ summary })], missing: [] })
+  expect(report('## Notes\nAcceptance criteria are not yet met')).toContain('⚠ the Head says: Acceptance criteria are not yet met')
+  expect(report('## Unverified\nnothing')).not.toContain('⚠ the Head says:')
+  expect(report('Notes: not relevant')).not.toContain('⚠ the Head says:')
+})
+
+test('system paths do not trigger outside path advice', async () => {
+  expect(await outsidePathNotes(plan({ shared: 'Read /tmp, /dev/fd and /etc/hosts, /Users and /private/tmp' }), '/repo', async path => ['/tmp', '/dev/fd', '/etc/hosts', '/Users', '/private/tmp'].includes(path))).toEqual([])
+  expect(await outsidePathNotes(plan({ shared: 'Read /private/tmp/x/spec.md' }), '/repo', async path => path === '/private/tmp/x/spec.md')).toEqual(["note: /private/tmp/x/spec.md is outside every Head's folders; pass it in addDirs to let them read it"])
+})
+
+test('cuts whole lines and counts omitted lines', async () => {
+  const text = formatHunt({ name: 'x', outcomes: [outcome({ summary: 'First complete line\nSecond complete line\nThird complete line\nFourth complete line\nFifth complete line', reportPath: '/report' })], missing: [] }, 140)
+  expect(text).toContain('First complete line\n… cut (')
+  expect(text).not.toContain('Second complete line')
+})
+
+test('outside path notes leave Hydra report folders to the per-Head addDirs', async () => {
+  const p = plan({ heads: [{ name: 'one', task: 'read /Users/me/.claude/hydra/hunts/s/old/a.md' }] })
+  expect(await outsidePathNotes(p, '/repo', async () => true)).toEqual([])
 })

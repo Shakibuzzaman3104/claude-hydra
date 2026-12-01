@@ -1,5 +1,41 @@
 # Changelog
 
+## 2.7.0 — 2026-12-01
+Fixes for the problems logged since 2.5.0, plus a Linux lockdown bug reported by a user. Unit-tested throughout (596 plugin tests, 114 Python tests).
+
+**Command Code**
+- **Fixed: on Linux, a Command Code Head could not edit anything when a folder next to the project's path differed from it only in letter case** (for example `~/Projects` holding the project and `~/projects` beside it). Command Code matches deny rules ignoring case, so the rule for the sibling covered the project too. Such a sibling is no longer denied by rule; the write guard, which compares real paths, still keeps Heads out of it.
+- A fix round or resume no longer fails with `Unknown effort "medium"`: the effort is mapped to a level Command Code supports on every round, and a resume that still hits the error is retried at the mapped level.
+- `Unable to connect to the API` no longer ends a Head: Hydra waits (30 s, then 60 s) and resumes the same session, up to two more tries, and the report says so.
+- Heads are told temporary files go in the project or a `writeDirs` folder, never the engine scratchpad or `/tmp`.
+- An empty `.commandcode/taste/taste.md` that a Head created is removed when the last Head leaves.
+
+**Reports**
+- A file deleted during a Head is listed as deleted, never as "put back to the committed version"; a file whose content still matches the start (for example the Lead committed it) is no longer reported as lost; the mtime-only "rewritten and now identical" warning is gone.
+- The edited list takes paths only from a file tool's path argument (no scraps of file content), resolves `..` segments, and compares real paths, so a path that differs from the project only in letter case on macOS is no longer flagged as written outside the project or listed twice.
+- Codex Heads are credited with every file their patches changed, in every round and after a resume; their turn count is one per tool call (image views and MCP calls included).
+
+**Hunts**
+- A blocked Head shows `blocked` with its reason, and its JSON is labelled as not a result, instead of `partial`.
+- Blocks are headed by the Head's real name (`verify-entry-2`), are cut at a line boundary with the number of lines left out, and flag files edited beyond the Head's `files`.
+- A hunt whose brief names an existing path outside every Head's folders is refused before any Head starts (system folders such as `/dev`, `/etc` and one-segment paths such as `/tmp` are ignored).
+- Each hunt writes `tasks.md` (every Head's engine, folder and brief) to its folder before the Heads start, so a hunt that dies can be rerun by hand.
+- A Head whose report admits an unmet requirement gets a `⚠ the Head says:` line under its status.
+- A stopped hunt's name is free again once all its Heads have ended; while they are still stopping, the refusal says so.
+- A finish notice for a result a foreground call already returned starts with `Repeat`.
+
+**Running Heads**
+- Heads starting together no longer fail with "the value was written by another every time it was read": updates to the Head list are queued and retried.
+- A Head that fails to start releases its slot and is marked failed instead of staying `running · NO LIVE PROCESS`.
+- Resumed Heads go ahead of fresh ones in the queue. `control list` states the slot cap, a queued Head's place in line, and each hunt Head's hunt and report folder.
+- A Codex Head with a shell may write files through it when it has no file tool; the shared rules no longer forbid it there.
+
+**Policy and checks**
+- Codex: skills it cannot read never block it; the policy says process substitution (`<(...)`) fails in its sandbox.
+- Command Code: the policy says a Head without a shell cannot copy binary files.
+- Adding a second account to an engine warns that rotating accounts may break that provider's plan terms.
+- `checkMinutes` now goes up to 30 (the default stays 10), for slow builds such as iOS.
+
 ## 2.6.0 — 2026-11-30
 **Antigravity is off by default.** Google's Antigravity terms for personal plans do not support running agy inside third-party coding agents or rotating accounts, and Google is suspending accounts for it, sometimes the whole Google account. Hydra now keeps `agy` out unless you opt in past a warning.
 - `agy` is left out of the default auto pool, onboarding, fallback routes and refuters. `/hydra engines` marks it off by default.

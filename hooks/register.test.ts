@@ -15,6 +15,22 @@ import type { On } from 'claude-code'
 
 import type { HeadRun } from '../types'
 import { endingWord } from './lib/look'
+import { huntStopping, repeatNote } from './register'
+import { huntLive } from './lib/launch'
+import { timeOf } from './lib/accounts'
+
+test('stopped hunts wait for their live Heads and repeat notices start empty', async () => {
+  const controller = new AbortController()
+  const live = new Set(['one'])
+  huntLive.set(controller.signal, live)
+  expect(huntStopping(controller)).toBe(false)
+  controller.abort()
+  expect(huntStopping(controller)).toBe(true)
+  live.clear()
+  expect(huntStopping(controller)).toBe(false)
+  expect(repeatNote('never-returned-test')).toBe('')
+  huntLive.delete(controller.signal)
+})
 
 test('labels Claude windows like the Droppy panel', async () => {
   expect(leadLabel('five_hour')).toBe('5-hour limit')
@@ -734,6 +750,7 @@ test('builds the Codex filesystem profile: writes only in the project and grante
 
 test('builds the Codex command: stdin closed, the profile on the command line, no approvals, a thread to resume', async () => {
   const base = { prompt: '-do it', model: 'gpt-6-luna', effort: 'off', maxTurns: 10, cwd: '/p', addDirs: [], filesystem: '{"/"="read"}' }
+  const prompt = '-do it\nSkills you cannot read are unavailable here; never block on one unless the task names it.'
   const first = codexArgs(base)
   expect(first.slice(0, 2)).toEqual(['codex', 'exec'])
   expect(first).toContain('--json')
@@ -743,11 +760,11 @@ test('builds the Codex command: stdin closed, the profile on the command line, n
   expect(first).toContain('permissions.hydra.filesystem={"/"="read"}')
   expect(first).toContain('approval_policy="never"')
   expect(first).toContain('model_reasoning_effort="low"')
-  expect(first.slice(-2)).toEqual(['--', '-do it'])
+  expect(first.slice(-2)).toEqual(['--', prompt])
   expect(first).not.toContain('--dangerously-bypass-approvals-and-sandbox')
   const again = codexArgs({ ...base, effort: 'high', resume: 't-1' })
   expect(again.slice(1, 4)).toEqual(['exec', 'resume', '--json'])
-  expect(again.slice(-3)).toEqual(['--', 't-1', '-do it'])
+  expect(again.slice(-3)).toEqual(['--', 't-1', prompt])
   expect(again).toContain('model_reasoning_effort="high"')
   expect(codexArgs({ ...base, effort: undefined }).join(' ')).not.toContain('model_reasoning_effort')
   expect(codexEffort('off')).toBe('low')
@@ -772,6 +789,11 @@ test('tells the Lead which lockdown and models apply on Codex, and shows the eng
   expect(policy).toContain('gpt-6.1-sol')
   expect(policy).toContain('gpt-6-luna')
   expect(policy).toContain('no network')
+  expect(policy).toContain('No process substitution (`<(...)`, /dev/fd)')
+  expect(HYDRA_POLICY('m', 'auto')).toContain('it cannot copy binary files (images, fonts)')
+  const autoPolicy = HYDRA_POLICY('m', 'auto', AUTO, ['codex', 'commandcode'])
+  expect(autoPolicy).toContain('No process substitution (`<(...)`, /dev/fd)')
+  expect(autoPolicy).toContain('it cannot copy binary files (images, fonts)')
   expect(policy).not.toContain('--yolo')
   expect(policy).not.toContain('Measured over 126')
   expect(HYDRA_POLICY('gpt-6.1-sol', 'high', 'codex')).toContain('fixed every Head')

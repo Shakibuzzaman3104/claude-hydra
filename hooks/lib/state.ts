@@ -63,8 +63,21 @@ export async function updateMode($: EngineInterface, change: (value: HydraMode |
   return update($, mode, change)
 }
 
+let runsQueue: Promise<unknown> = Promise.resolve()
+
 export async function updateRuns($: EngineInterface, change: (value: HeadRun[]) => HeadRun[]) {
-  return update($, runs, change)
+  const result = runsQueue.then(async () => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await update($, runs, change)
+      } catch (error) {
+        if (attempt >= 4 || !String(error).includes('the value was written by another every time it was read')) throw error
+        await $.clock.sleep((20 * 2 ** attempt) + Math.random() * 30)
+      }
+    }
+  })
+  runsQueue = result.catch(() => undefined)
+  return result
 }
 
 export async function updateSelected($: EngineInterface, change: (value: string | null) => string | null) {

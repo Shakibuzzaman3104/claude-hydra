@@ -125,3 +125,25 @@ test('the rules file is replaced in one step, never written in place where Comma
   expect(Object.keys(files).filter(path => path.startsWith(`${CWD}/.commandcode/`))).toEqual([RULES])
   resetPlatform()
 })
+
+test('the last Head removes only a newly created empty taste file', async () => {
+  for (const [name, existed, contents, removed] of [
+    ['new-empty', false, '', true],
+    ['new-filled', false, 'preferences', false],
+    ['existing-empty', true, '', false],
+  ] as const) {
+    resetPlatform()
+    const cwd = `/work/${name}`
+    const taste = `${cwd}/.commandcode/taste`
+    const file = `${taste}/taste.md`
+    const { $, files } = posix(cwd, existed ? { [taste]: '', [file]: contents } : {})
+    await joinProject($, cwd, 'head', { addDirs: [], shell: false }, 10)
+    files[file] = contents
+    await joinProject($, cwd, 'second', { addDirs: [], shell: false }, 10)
+    await leaveProject($, cwd, 'head')
+    expect(file in files).toBe(true)
+    await leaveProject($, cwd, 'second')
+    expect(file in files).toBe(!removed)
+  }
+  resetPlatform()
+})

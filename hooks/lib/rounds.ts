@@ -3,7 +3,7 @@
  * @since 10/11/26
  */
 import type { Ending } from '../../types'
-import { HANDOFF_MS, HANDOFF_TURNS, HEAD_RULES, MAX_ROUNDS, STALL_ROUNDS, START_RETRIES, continuePrompt, endMark, followUpPrompt, handoffPrompt, isResumable, nudgePrompt } from './runtime'
+import { HANDOFF_MS, HANDOFF_TURNS, SHELL_MARK, MAX_ROUNDS, STALL_ROUNDS, START_RETRIES, continuePrompt, endMark, followUpPrompt, handoffPrompt, headRules, isResumable, nudgePrompt } from './runtime'
 import type { Round } from './runtime'
 
 export type RoundSpec = { prompt: string; maxTurns: number; resume?: string; isHandoff?: boolean }
@@ -69,7 +69,9 @@ export async function runRounds(steps: RoundsSteps): Promise<RoundsResult> {
   )
   const signal = controller.signal
 
-  const first: RoundSpec = steps.resume ? { prompt: followUpPrompt(task), maxTurns, resume: steps.resume } : { prompt: task + HEAD_RULES, maxTurns }
+  const shell = task.includes(SHELL_MARK)
+  const cleanTask = task.replace(SHELL_MARK, '')
+  const first: RoundSpec = steps.resume ? { prompt: followUpPrompt(cleanTask, shell), maxTurns, resume: steps.resume } : { prompt: cleanTask + headRules(shell), maxTurns }
   let callsBefore = steps.calls()
   let silent = 0
   // A round that added no tool call made no progress; `STALL_ROUNDS` of them in a row end the run.

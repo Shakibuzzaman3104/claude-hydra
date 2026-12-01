@@ -9,7 +9,7 @@ import { AGY_TOKEN, DEFAULT_ENGINE, ENGINE_BIN, ENGINE_LABEL, OPT_IN_ENGINES, en
 import type { Engine, Routing } from './engines'
 import type { EngineBound } from './accounts'
 import type { Schema } from './schema'
-import { AGY_NO_SPEND, AUTO_NO_SPEND, CODEBUDDY_NO_SPEND, CODEX_NO_SPEND, OPENCODE_NO_SPEND, WORKBUDDY_NO_SPEND, WARN_AT, formatReport, leadLabel, overlappingHeads, parseDiffStat, relativeTo, resetsIn, statusMark, stopRuns } from './format'
+import { AGY_NO_SPEND, AUTO_NO_SPEND, CODEBUDDY_NO_SPEND, CODEX_NO_SPEND, OPENCODE_NO_SPEND, WORKBUDDY_NO_SPEND, WARN_AT, canonical, formatReport, leadLabel, overlappingHeads, parseDiffStat, relativeTo, resetsIn, statusMark, stopRuns } from './format'
 import { lookOf, rowLine } from './look'
 import { WORKBUDDY_LOGIN, engineChecks } from './checks'
 import { AUTO_CONSENT_QUESTION, CHECK_CONSENT_QUESTION, CHECK_CONSENT_YES, CONSENT_QUESTION, CONSENT_YES, OPT_IN_CONSENT_YES } from './policy'
@@ -281,6 +281,9 @@ Rules for this run:
 - If you cannot finish (a missing file, a contradiction in the task, access you need was denied), do not guess: say what you finished, what stops you and what you need, then end with the line ${BLOCKED_MARK}.
 - ${BLOCKED_MARK} is only for access you lack or a decision you cannot make. A partial audit, turns still left, or leftover temp or build files you could not delete are not blockers: keep working, or finish and list them under Notes.`
 
+export const SHELL_MARK = '\n[hydra: shell writes allowed]\n'
+export const headRules = (shell: boolean) => shell ? HEAD_RULES.replace('Write and change files with your file tools (apply_patch, write or edit), never through shell redirection or here-documents.', 'Prefer your file tools (apply_patch, write or edit); if none is available, writing files through the shell inside your folders is allowed.') : HEAD_RULES
+
 const deniedNote = (denied: readonly string[]) =>
   denied.length > 0 ? `These calls were denied and will stay denied, so do not retry them: ${denied.join('; ')}.` : ''
 
@@ -298,8 +301,8 @@ export const handoffPrompt = (limit: 'turn' | 'round' | 'time') =>
   `You have reached this run's ${limit} limit. Make no more tool calls. Reply now with a handoff for whoever continues: Done (what is finished and works), Not done (what remains, in order), Next step (the exact file and change to start with), Unverified (what you could not check). End the handoff with no closing line; only if everything in the task is in fact finished, end with the line ${DONE_MARK} instead.`
 
 /** The first prompt of a Head that continues an earlier Head's session: the Lead's follow-up, under the same rules. */
-export const followUpPrompt = (task: string) =>
-  `Follow-up from the Lead on your earlier work in this session (your previous edits are still in the files):\n\n${task}${HEAD_RULES}`
+export const followUpPrompt = (task: string, shell = false) =>
+  `Follow-up from the Lead on your earlier work in this session (your previous edits are still in the files):\n\n${task}${headRules(shell)}`
 
 /** How a Head's last message ends the run: the mark written last wins, so a report that quotes one mark and ends on the other is read by its ending. */
 export const endMark = (text: string): 'done' | 'blocked' | undefined => {
@@ -345,22 +348,26 @@ export async function resolveWriteDirs($: EngineInterface, cwd: string, dirs: re
 export const createGate = (initial: number) => {
   let limit = initial
   let active = 0
-  const waiting: (() => void)[] = []
+  const waiting: { resolve: () => void; priority: boolean; id?: string }[] = []
   return {
     get active() { return active },
     get waiting() { return waiting.length },
     get limit() { return limit },
-    async enter() {
+    position(id: string) { return waiting.findIndex(item => item.id === id) + 1 },
+    async enter(priority = false, id?: string) {
       if (active < limit) {
         active++
         return
       }
-      await new Promise<void>(resolve => waiting.push(resolve))
+      await new Promise<void>(resolve => {
+        const index = priority ? waiting.findIndex(item => !item.priority) : -1
+        waiting.splice(index < 0 ? waiting.length : index, 0, { resolve, priority, id })
+      })
     },
     leave() {
       // Above a lowered limit the slot is given up, not handed on.
       const nextInLine = active <= limit ? waiting.shift() : undefined
-      if (nextInLine) nextInLine()
+      if (nextInLine) nextInLine.resolve()
       else active = Math.max(0, active - 1)
     },
     /** A higher limit lets waiting Heads in at once; a lower one takes effect as running Heads end. */
@@ -368,7 +375,7 @@ export const createGate = (initial: number) => {
       limit = Math.max(1, next)
       while (active < limit && waiting.length > 0) {
         active++
-        waiting.shift()!()
+        waiting.shift()!.resolve()
       }
     },
   }
@@ -565,6 +572,24 @@ export const notStarted = (id: string, model: string, cwd: string, reason: strin
 /** The real path of each folder, so the profile's rules match what the sandbox sees through a symlink. */
 export async function realPaths($: EngineInterface, paths: readonly string[]): Promise<string[]> {
   return platformRealPaths($, paths)
+}
+
+export async function reportPaths($: EngineInterface, paths: readonly string[]): Promise<string[]> {
+  const fallback = await realPaths($, paths).catch(() => [...paths])
+  return Promise.all(paths.map(async (path, index) => {
+    const full = canonical(path)
+    let parent = full
+    const rest: string[] = []
+    while (parent && parent !== '.') {
+      const stat = await $.fs.stat(parent, { resolve: true }).catch(() => undefined)
+      if (stat?.realPath) return canonical([toSlashes(stat.realPath), ...rest].join('/'))
+      const slash = parent.lastIndexOf('/')
+      if (slash < 0 || parent === '/' || /^[a-z]:\/$/i.test(parent)) break
+      rest.unshift(parent.slice(slash + 1))
+      parent = slash === 0 ? '/' : slash === 2 && /^[a-z]:/i.test(parent) ? parent.slice(0, 3) : parent.slice(0, slash)
+    }
+    return canonical(fallback[index] ?? full)
+  }))
 }
 
 /** Files under `dirs` written since `since` (ms), by the file system's own account: Codex's stream misses what a shell command writes. */

@@ -19,7 +19,7 @@ import { REPORT_HEAD, isLive, reportContext, reportNotice, stopRuns } from './li
 import { parseHunt } from './lib/hunt'
 import { CONTROL_TOOL_DEF, HEAD_TOOL_DEF, HUNT_TOOL_DEF } from './lib/tools'
 import { runControl } from './lib/control'
-import { REPORT_HUNT, huntContext, huntControllers, huntJobs, huntNotice, prepareHead, runHuntJob, runStructured, sweepHunts, vetHunt } from './lib/launch'
+import { REPORT_HUNT, huntContext, huntControllers, huntJobs, huntLive, huntNotice, prepareHead, runHuntJob, runStructured, sweepHunts, vetHunt } from './lib/launch'
 import type { Launch } from './lib/launch'
 import { planOnboarding, setupCard, takeWelcome, onlyReadyNote } from './lib/onboarding'
 import { pauseOneSecond } from './lib/platform'
@@ -63,6 +63,9 @@ const HUNT_TOOL = 'mcp__hydra__hunt'
 
 /** When a background result was sent: the host may hold it until the Lead's turn ends, so a late one can be told from a new one. */
 const lateNote = (now: number) => `(sent at ${timeOf(now)}, when it ended; if it reaches you much later, its report file may already have been read and acted on)\n`
+const returned = new Map<string, number>()
+export const repeatNote = (id: string) => returned.has(id) ? `Repeat (result already returned at ${timeOf(returned.get(id)!)}):\n` : ''
+export const huntStopping = (controller: AbortController) => controller.signal.aborted && (huntLive.get(controller.signal)?.size ?? 1) > 0
 
 const PANE = 'hydra-usage'
 const HEADS_PANE = 'hydra-heads'
@@ -165,7 +168,7 @@ export const register: Register = (on, options) => {
             })
             .then(async result => {
               await announceEnding($, job.id)
-              if (!job.reply?.(result)) await $.prompt.submit({ text: `Hydra Head ${job.id} finished.\n${lateNote(await $.clock.now())}${result.text}` })
+              if (!job.reply?.(result)) await $.prompt.submit({ text: `${repeatNote(job.id)}Hydra Head ${job.id} finished.\n${lateNote(await $.clock.now())}${result.text}` })
             })
             .finally(() => controllers.delete(job.id))
         }
@@ -179,9 +182,9 @@ export const register: Register = (on, options) => {
           void runHuntJob($, job, controller.signal)
             .catch(error => `hunt ${name} · failed before it reported: ${String(error).slice(0, 300)}`)
             .then(async text => {
-              if (!job.reply?.(text)) await $.prompt.submit({ text: `Hydra Hunt ${name} finished.\n${lateNote(await $.clock.now())}${text}` }).catch(() => undefined)
+              if (!job.reply?.(text)) await $.prompt.submit({ text: `${repeatNote(name)}Hydra Hunt ${name} finished.\n${lateNote(await $.clock.now())}${text}` }).catch(() => undefined)
             })
-            .finally(() => huntControllers.delete(name))
+            .finally(() => { huntLive.delete(controller.signal); if (huntControllers.get(name) === controller) huntControllers.delete(name) })
         }
       })()
     }
@@ -336,6 +339,7 @@ export const register: Register = (on, options) => {
   // A background Head's report reaches Claude as context, not as a long message preview: the person sees one line.
   on('prompt.submit', async ($, e, next) => {
     const origin = e.origin as { kind: string; name?: string }
+    if (origin.kind === 'plugin' && origin.name === 'hydra' && !e.command && /^Repeat \(result already returned at .+\):\nHydra (Head|Hunt) /.test(e.text)) return next(e)
     if (origin.kind === 'plugin' && origin.name === 'hydra' && !e.command && REPORT_HEAD.test(e.text)) return next({ ...e, text: reportNotice(e.text), context: [...(e.context ?? []), reportContext(e.text)] })
     if (origin.kind === 'plugin' && origin.name === 'hydra' && !e.command && REPORT_HUNT.test(e.text)) return next({ ...e, text: huntNotice(e.text), context: [...(e.context ?? []), huntContext(e.text)] })
 
@@ -424,6 +428,7 @@ export const register: Register = (on, options) => {
     const prepared = await prepareHead($, hydra, asked, launch)
     if ('deny' in prepared) return { deny: prepared.deny }
     const { input, headModel, id, engine, routing } = prepared
+    returned.delete(id)
     if (e.background === true) {
       if (!isWorkerRunning) return { deny: 'Hydra is still starting in this session. Try again in a moment, or run this Head without background.' }
       backgroundJobs.push({ input, headModel, id, engine, routing, schema: schema ?? prepared.schema })
@@ -432,6 +437,7 @@ export const register: Register = (on, options) => {
     }
     if (!isWorkerRunning) {
       const { result } = await runStructured($, prepared, next.signal, schema ?? prepared.schema)
+      returned.set(id, await $.clock.now())
 
       return { result: result.text }
     }
@@ -440,6 +446,7 @@ export const register: Register = (on, options) => {
     const { box, reply } = createReplyBox<HeadResult>(next.signal)
     backgroundJobs.push({ input, headModel, id, engine, routing, schema: schema ?? prepared.schema, reply })
     const result = await waitForResult(box, next.signal, () => pauseOneSecond($))
+    if (result) returned.set(id, await $.clock.now())
 
     return { result: result?.text ?? `Head ${id} keeps running in the background after the call was interrupted; its report arrives as a message from the hydra plugin. Stop it with ${CONTROL_TOOL} if it is no longer wanted.` }
   }).catch(($, e, next) => ({ deny: `Hydra: the Head could not run (${next.error.message ?? next.error.kind}). Run /hydra to check the setup.` }))
@@ -456,10 +463,16 @@ export const register: Register = (on, options) => {
     const parsed = parseHunt(e as Record<string, unknown>, await $.session.root())
     if ('deny' in parsed) return { deny: parsed.deny }
     const { plan } = parsed
-    if (huntControllers.has(plan.name)) return { deny: `A hunt named "${plan.name}" is still running. Wait for it, stop it with ${CONTROL_TOOL} (id: "${plan.name}"), or pick another name.` }
+    const running = huntControllers.get(plan.name)
+    if (running) {
+      if (!running.signal.aborted) return { deny: `A hunt named "${plan.name}" is still running. Wait for it, stop it with ${CONTROL_TOOL} (id: "${plan.name}"), or pick another name.` }
+      if (huntStopping(running)) return { deny: `A hunt named ${plan.name} is stopping; try again in a minute` }
+      huntControllers.delete(plan.name)
+    }
     if (!isWorkerRunning) return { deny: 'Hydra is still starting in this session. Try again in a moment.' }
     const vetted = await vetHunt($, hydra, plan, defaultEngine)
     if ('deny' in vetted) return { deny: vetted.deny }
+    returned.delete(plan.name)
     parsed.notes = [...(parsed.notes ?? []), ...vetted.notes]
     if (e.background === true) {
       huntJobs.push({ plan, launch })
@@ -469,13 +482,16 @@ export const register: Register = (on, options) => {
     const { box, reply } = createReplyBox<string>(next.signal)
     huntJobs.push({ plan, launch, reply })
     const text = await waitForResult(box, next.signal, () => pauseOneSecond($))
+    if (text) returned.set(plan.name, await $.clock.now())
 
     return { result: [text ?? `Hunt ${plan.name} keeps running in the background after the call was interrupted; its merged result arrives as a message from the hydra plugin. Stop it with ${CONTROL_TOOL} (id: "${plan.name}") if it is no longer wanted.`, ...(parsed.notes ?? [])].join('\n') }
   }).catch(($, e, next) => ({ deny: `Hydra: the hunt could not run (${next.error.message ?? next.error.kind}). Run /hydra to check the setup.` }))
 
   on('tool.describe', { tool: CONTROL_TOOL }, async ($, e, next) => ({ ...(await next(e)), isDeferred: false }))
 
-  on('tool.call', { tool: CONTROL_TOOL }, async ($, e) => runControl($, e, { defaultEngine, defaultHead, defaultEffort, isAutoDefault, onChanged: async () => { $.ui.invalidate('tool.describe'); await refreshStatus($) } })).catch(($, e, next) => ({ deny: `Hydra control failed (${next.error.message ?? next.error.kind}).` }))
+  on('tool.call', { tool: CONTROL_TOOL }, async ($, e) => {
+    return runControl($, e, { defaultEngine, defaultHead, defaultEffort, isAutoDefault, onChanged: async () => { $.ui.invalidate('tool.describe'); await refreshStatus($) } })
+  }).catch(($, e, next) => ({ deny: `Hydra control failed (${next.error.message ?? next.error.kind}).` }))
 
   on('command.run', { command: 'heads' }, async $ => {
     await $.ui.open({ id: HEADS_PANE, title: 'Heads' })

@@ -5,9 +5,9 @@
 import { expect, test } from 'claude-code/testing'
 
 import { HUNT_RULE, HYDRA_POLICY } from './lib/policy'
-import { JSON_FIX_ROUNDS, checkOf, fallbackOf, headSummary, headText, huntContext, huntDir, huntNotice, jsonLine, pickRefuter, prepareHead, readStructured, refuterModel, REPORT_HUNT, runHuntJob, saveHeadReport, untilStopped } from './lib/launch'
+import { JSON_FIX_ROUNDS, checkOf, fallbackOf, headSummary, headText, huntContext, huntDir, huntNotice, jsonLine, pickRefuter, prepareHead, readStructured, refuterModel, REPORT_HUNT, runHuntJob, saveHeadReport, untilStopped, vetHunt } from './lib/launch'
 import { clipReport } from './lib/format'
-import { headKey } from './lib/hunt'
+import { headKey, runHunt } from './lib/hunt'
 import type { EngineInterface } from 'claude-code'
 import type { HeadResult, HeadSession } from './lib/runtime'
 import { HUNT_PARALLEL, MAX_PARALLEL, createGate } from './lib/runtime'
@@ -83,12 +83,23 @@ test('a background hunt reaches the person as one line and Claude as marked cont
   expect(huntDir('/home/me', 's1', 'auth-audit')).toBe('/home/me/.claude/hydra/hunts/s1/auth-audit')
 })
 
+test('hunt vetting permits system paths and rejects deeper outside paths', async () => {
+  const fake = { session: { root: async () => '/repo' }, store: { get: async () => true }, clock: { now: async () => 0 }, fs: { stat: async (path: string) => { if (!['/tmp', '/dev/fd', '/etc/hosts', '/private/tmp/x/spec.md'].includes(path)) throw new Error('missing'); return {} } } } as unknown as EngineInterface
+  const hydra = { isOn: true, headModel: 'm', engine: 'codex' as const }
+  const plan = { name: 'audit', shared: 'Read /tmp, /dev/fd and /etc/hosts', heads: [{ name: 'api', task: 'inspect' }], fresh: false }
+  expect(await vetHunt(fake, hydra, plan, 'codex')).toEqual({ notes: [] })
+  let started = false
+  await runHunt({ plan, cache: {}, runHead: async () => { started = true; return { engine: 'codex', isDone: true, files: [], summary: 'done', isResumable: true } }, refuterEngine: () => undefined, save: async () => {}, isAborted: () => false })
+  expect(started).toBe(true)
+  expect(await vetHunt(fake, hydra, { ...plan, shared: 'Read /private/tmp/x/spec.md' }, 'codex')).toMatchObject({ deny: "note: /private/tmp/x/spec.md is outside every Head's folders; pass it in addDirs to let them read it" })
+})
+
 test('a hunt creates its folder and saves uncut blocks with a fallback for missing reports', async () => {
-  const plan = { name: 'audit', shared: '', heads: [{ name: 'api', task: 'inspect' }], fresh: false }
+  const plan = { name: 'audit', shared: 'shared brief', heads: [{ name: 'api', task: 'inspect' }], fresh: false }
   const outcome = { name: 'api', engine: 'codex', status: 'done', isCached: false, files: [], summary: 'x'.repeat(16000), reportPath: '/missing/api.md' }
   const files: Record<string, string> = {}
   let made = false
-  const fake = { state: { get: async () => ({ value: null, version: 1 }) }, session: { id: async () => 's1' }, env: { get: async (name: string) => name === 'HOME' ? '/home/me' : undefined },
+  const fake = { state: { get: async () => ({ value: null, version: 1 }) }, session: { id: async () => 's1', root: async () => '/repo' }, env: { get: async (name: string) => name === 'HOME' ? '/home/me' : undefined },
     store: { get: async () => ({ at: 0, outcomes: { [headKey(plan, plan.heads[0]!)]: outcome } }) },
     process: { run: async (args: string[]) => { made = args[0] === '/bin/mkdir' && args[1] === '-p' } },
     fs: { write: async (path: string, text: string) => { if (!made) throw new Error('missing folder'); files[path] = text }, exists: async (path: string) => path in files },
@@ -97,7 +108,9 @@ test('a hunt creates its folder and saves uncut blocks with a fallback for missi
   const text = await runHuntJob(fake, { plan, launch: { defaultEngine: 'codex', defaultHead: 'm', isFallbackOn: false } }, new AbortController().signal)
   expect(made).toBe(true)
   expect(files[`${dir}/hunt.md`]).toContain('x'.repeat(16000))
-  expect(text).toContain(`… cut: read the full report at ${dir}/hunt.md`)
+  expect(text).toContain(`more lines): read the full report at ${dir}/hunt.md`)
+  expect(files[`${dir}/tasks.md`]).toContain('## api\nengine: codex\ncwd: /repo\n\ninspect')
+  expect(files[`${dir}/tasks.md`]).toContain('## Shared\nshared brief')
   expect(text).toContain(`Full reports: ${dir} (hunt.md holds every block uncut)`)
 })
 

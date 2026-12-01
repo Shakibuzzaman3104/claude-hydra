@@ -145,6 +145,8 @@ test('raises effort one level per fix round, stopping at max', async () => {
 test(`caps one check run at ${CHECK_MAX_MINUTES} minutes`, async () => {
   expect(checkMinutesOf(undefined)).toBe(10)
   expect(checkMinutesOf(3)).toBe(3)
+  expect(checkMinutesOf(25)).toBe(25)
+  expect(CHECK_MAX_MINUTES).toBe(30)
   expect(checkMinutesOf(60)).toBe(CHECK_MAX_MINUTES)
   expect(checkMinutesOf(-1)).toBe(10)
 })

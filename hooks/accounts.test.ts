@@ -7,7 +7,7 @@ import type { EngineInterface } from 'claude-code'
 
 import {
   ACCOUNT_SUPPORT, COOLDOWN_DEFAULT_MS, COOLDOWN_MAX_MS, accountEnv, accountOverview, accountsLine, accountsOf, accountsText, addAccount, allCoolingText,
-  cooldownFrom, coolingLines, headLine, hideFinished, isAccountName, isQuotaFailure, loginInstructions, parseAccountsArgs, pickAccount, readAccountNames, readCooldowns, recordCooldown,
+  cooldownFrom, coolingLines, headLine, hideFinished, isAccountName, isQuotaFailure, loginInstructions, parseAccountsArgs, pickAccount, readAccountNames, readCooldowns, recordCooldown, runAccountsCommand,
   recordUnavailable, refreshLimits, removeAccount, rotateAccounts, rowText, supportsAccounts, switchNote, timeOf, untilText, visibleRuns, withEnv,
 } from './lib/accounts'
 import { resumeTarget } from './lib/format'
@@ -243,6 +243,13 @@ test('adds an account: validates, creates the folder and saves the name', async 
   expect(await addAccount($, 'codex', 'Bad Name')).toHaveProperty('error')
   expect(await addAccount($, 'codex', 'default')).toHaveProperty('error')
   expect(written).toHaveLength(2)
+})
+
+test('warns about provider terms when adding a rotating account', async () => {
+  const { $ } = withHome()
+  const text = await runAccountsCommand($, { kind: 'add', engine: 'codex', name: 'work' })
+  expect(text).toContain("Rotating several accounts on one engine may break that provider's plan terms; check them before relying on it.")
+  expect(await runAccountsCommand($, { kind: 'add', engine: 'commandcode', name: 'work' })).not.toContain('Rotating several accounts')
 })
 
 test('removing an account keeps its folder and forgets its cooldown', async () => {

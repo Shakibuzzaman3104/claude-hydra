@@ -754,9 +754,13 @@ var headName = (requested, task, taken) => {
 var stopRuns = (list, ids, reason, now) => list.map(
   (run) => (run.state === "running" || run.state === "queued") && (ids === "all" || ids.includes(run.id)) ? { ...run, state: "failed", endedAt: now, activity: reason } : run
 );
-var listRuns = (list, now, isLiveProcess) => list.length === 0 ? "No Heads in this session." : list.map((run) => {
+var listRuns = (list, now, isLiveProcess, position = () => 0, limit = 0) => list.length === 0 ? "No Heads in this session." : list.map((run) => {
   const ghost = (run.state === "running" || run.state === "queued") && !isLiveProcess(run.id) ? " \xB7 NO LIVE PROCESS" : "";
-  return `${run.id} \xB7 ${run.state}${ghost} \xB7 ${countsOf(run)} \xB7 ${elapsedOf(run, now)} \xB7 ${nowLine(run)} \xB7 ${run.task.slice(0, 80)}`;
+  const place = run.state === "queued" ? position(run.id) : 0;
+  const suffix = place % 100 >= 11 && place % 100 <= 13 ? "th" : place % 10 === 1 ? "st" : place % 10 === 2 ? "nd" : place % 10 === 3 ? "rd" : "th";
+  const queue = place ? ` \xB7 ${place}${suffix} in line, ${limit} slots all busy` : "";
+  const hunt = run.hunt;
+  return `${run.id} \xB7 ${run.state}${queue}${ghost}${hunt ? ` \xB7 hunt ${hunt}` : ""} \xB7 ${countsOf(run)} \xB7 ${elapsedOf(run, now)} \xB7 ${nowLine(run)} \xB7 ${run.task.slice(0, 80)}`;
 }).join("\n");
 var tokensText = (inputTokens, outputTokens) => {
   const short = (n) => n >= 1e4 ? `${Math.round(n / 1e3)}k` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n);
@@ -764,11 +768,32 @@ var tokensText = (inputTokens, outputTokens) => {
 };
 var strings = (value) => Array.isArray(value) ? value.filter((item) => typeof item === "string" && item.trim() !== "") : [];
 var comparable = (path) => isWindowsPath(path) ? toSlashes(path).toLowerCase() : path;
-var relativeTo = (cwd, path) => {
-  const root = comparable(cwd).replace(/\/$/, "") + "/";
-  return comparable(path).startsWith(root) ? toSlashes(path).slice(root.length) : path;
+var canonical = (path) => {
+  if (!path) return path;
+  const text = toSlashes(path);
+  const prefix = text.startsWith("//") ? "//" : text.startsWith("/") ? "/" : /^[a-z]:\//i.test(text) ? text.slice(0, 3) : "";
+  const parts = [];
+  for (const part of text.slice(prefix.length).split("/")) {
+    if (!part || part === ".") continue;
+    if (part === ".." && parts.length > 0 && parts[parts.length - 1] !== "..") parts.pop();
+    else if (part !== ".." || !prefix) parts.push(part);
+  }
+  return prefix + parts.join("/") || ".";
 };
-var outsideFiles = (cwd, files, writeDirs = []) => files.filter((file) => (file.startsWith("/") || isWindowsPath(file)) && ![cwd, ...writeDirs].some((root) => isWithin(comparable(file), comparable(root))));
+var relativeTo = (cwd, path) => {
+  const root = comparable(canonical(cwd)).replace(/\/$/, "") + "/";
+  const file = canonical(path);
+  return comparable(file).startsWith(root) ? toSlashes(file).slice(root.length) : file;
+};
+var outsideFiles = (cwd, files, writeDirs = []) => {
+  const seen = /* @__PURE__ */ new Set();
+  return files.filter((file) => {
+    const path = comparable(canonical(file));
+    if (seen.has(path)) return false;
+    seen.add(path);
+    return (file.startsWith("/") || isWindowsPath(file)) && ![cwd, ...writeDirs].some((root) => isWithin(path, comparable(canonical(root))));
+  });
+};
 var resumeCommand = (engine) => engine === "opencode" ? "opencode run -s" : `${ENGINE_BIN[engine]} --resume`;
 var isIgnoreFile = (path) => /(^|\/)\.hydraignore$/i.test(path);
 var overlappingHeads = (runs2, head) => {
@@ -800,7 +825,8 @@ var editedLine = (cwd, files, stats = {}) => {
     const relative = relativeTo(cwd, file);
     return stats[relative] ? `${relative} (${stats[relative]})` : relative;
   };
-  return files.length > 0 ? `edited (${files.length}): ${files.map(edited).join(", ")}` : "edited: nothing";
+  const unique = [...new Set(files.map((file) => relativeTo(cwd, file)))];
+  return unique.length > 0 ? `edited (${unique.length}): ${unique.map(edited).join(", ")}` : "edited: nothing";
 };
 var LOST_LINES = /^\+0\s+−(\d+)$/;
 var NOTHING_CHANGED = /no files? (?:were |was |have been )?(?:changed|created|modified|added|deleted)|changed:?\s*none|^\W*no changes\W*$/im;
@@ -836,6 +862,14 @@ var withEdits = (report, cwd, files, stats = {}) => {
   const summary = summaryOfReport(report);
   const cleaned = files.length === 0 ? summary.replace(/^⚠ the Head says it changed nothing, but files changed: [^\n]*(?:\n|$)/m, "") : summary;
   return cleaned.replace(EDITED_LINE, () => editedLine(cwd, files, stats)) + report.slice(summary.length);
+};
+var withOutsideFiles = (report, cwd, files, writeDirs) => {
+  const summary = summaryOfReport(report);
+  const outside = outsideFiles(cwd, files, writeDirs);
+  const warning = outside.length ? `\u26A0 WROTE OUTSIDE THE PROJECT (${outside.length}): ${outside.join(", ")}
+` : "";
+  const cleaned = summary.replace(/^⚠ WROTE OUTSIDE THE PROJECT \(\d+\): [^\n]*(?:\n|$)/m, "");
+  return cleaned.replace(EDITED_LINE, (match) => warning + match) + report.slice(summary.length);
 };
 var attributeFiles = (cwd, named, changed, times, checked) => {
   const clean = (file) => relativeTo(cwd, file);
@@ -917,7 +951,7 @@ var formatReport = (head) => {
   lines.push(editedLine(head.cwd, ownFiles, head.stats));
   if (folderFiles.length > 0) lines.push(`${FOLDER_LABEL}: ${folderFiles.slice(0, 8).join(", ")}${folderFiles.length > 8 ? ` and ${folderFiles.length - 8} more` : ""}`);
   if (head.reverted && head.reverted.length > 0) lines.push(`\u26A0 put back to the committed version during this Head (uncommitted edits there are gone): ${head.reverted.map((file) => relativeTo(head.cwd, file)).join(", ")}`);
-  if (head.deleted && head.deleted.length > 0) lines.push(`deleted (were new, never committed): ${head.deleted.map((file) => relativeTo(head.cwd, file)).join(", ")}`);
+  if (head.deleted && head.deleted.length > 0) lines.push(`deleted during this Head (had uncommitted edits or were new at the start): ${head.deleted.map((file) => relativeTo(head.cwd, file)).join(", ")}`);
   if (head.restored && head.restored.length > 0) lines.push(`\u26A0 rewritten during this Head and now identical to the committed version (if anyone edited them while it ran, those edits are gone): ${head.restored.map((file) => relativeTo(head.cwd, file)).join(", ")}`);
   if (head.overwritten && head.overwritten.length > 0) lines.push(`\u26A0 changed files that already had uncommitted edits before this Head started: ${head.overwritten.map((file) => relativeTo(head.cwd, file)).join(", ")}`);
   if (head.alsoRan && head.alsoRan.length > 0) lines.push(`\u26A0 ${head.alsoRan.join(", ")} also ran in this folder during this Head; the edited list may include their files`);
@@ -936,7 +970,7 @@ var formatReport = (head) => {
 
 // hooks/lib/check.ts
 var CHECK_FIX_ROUNDS = 2;
-var CHECK_MAX_MINUTES = 10;
+var CHECK_MAX_MINUTES = 30;
 var CHECK_DEFAULT_MINUTES = 10;
 var TAIL_LINES = 60;
 var TAIL_CHARS = 4e3;
@@ -1309,8 +1343,20 @@ async function updateHeads($, change) {
 async function updateMode($, change) {
   return update($, mode, change);
 }
+var runsQueue = Promise.resolve();
 async function updateRuns($, change) {
-  return update($, runs, change);
+  const result = runsQueue.then(async () => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await update($, runs, change);
+      } catch (error) {
+        if (attempt >= 4 || !String(error).includes("the value was written by another every time it was read")) throw error;
+        await $.clock.sleep(20 * 2 ** attempt + Math.random() * 30);
+      }
+    }
+  });
+  runsQueue = result.catch(() => void 0);
+  return result;
 }
 async function updateTick($, change) {
   return update($, tick, change);
@@ -1492,14 +1538,16 @@ Rules for this run:
   Notes: what the Lead must know or decide (leave out if nothing).
 - If you cannot finish (a missing file, a contradiction in the task, access you need was denied), do not guess: say what you finished, what stops you and what you need, then end with the line ${BLOCKED_MARK}.
 - ${BLOCKED_MARK} is only for access you lack or a decision you cannot make. A partial audit, turns still left, or leftover temp or build files you could not delete are not blockers: keep working, or finish and list them under Notes.`;
+var SHELL_MARK = "\n[hydra: shell writes allowed]\n";
+var headRules = (shell) => shell ? HEAD_RULES.replace("Write and change files with your file tools (apply_patch, write or edit), never through shell redirection or here-documents.", "Prefer your file tools (apply_patch, write or edit); if none is available, writing files through the shell inside your folders is allowed.") : HEAD_RULES;
 var deniedNote = (denied) => denied.length > 0 ? `These calls were denied and will stay denied, so do not retry them: ${denied.join("; ")}.` : "";
 var ENDINGS = `If the work is already complete, do not wait for anyone to verify it: reply with your report (what you could not check goes under "Unverified") and the line ${DONE_MARK}. If you cannot proceed, say what stops you and end with the line ${BLOCKED_MARK}.`;
 var continuePrompt = (denied) => ["Continue the task from where you stopped. Do not describe what you will do next: make the tool calls.", deniedNote(denied), ENDINGS].filter(Boolean).join(" ");
 var nudgePrompt = (denied) => ["Your last reply made no tool call and did not end the run. Hydra stops this run if your next reply does neither.", deniedNote(denied), `Make the next tool call now. ${ENDINGS}`].filter(Boolean).join(" ");
 var handoffPrompt = (limit) => `You have reached this run's ${limit} limit. Make no more tool calls. Reply now with a handoff for whoever continues: Done (what is finished and works), Not done (what remains, in order), Next step (the exact file and change to start with), Unverified (what you could not check). End the handoff with no closing line; only if everything in the task is in fact finished, end with the line ${DONE_MARK} instead.`;
-var followUpPrompt = (task) => `Follow-up from the Lead on your earlier work in this session (your previous edits are still in the files):
+var followUpPrompt = (task, shell = false) => `Follow-up from the Lead on your earlier work in this session (your previous edits are still in the files):
 
-${task}${HEAD_RULES}`;
+${task}${headRules(shell)}`;
 var endMark = (text) => {
   const done = text.lastIndexOf(DONE_MARK);
   const blocked = text.lastIndexOf(BLOCKED_MARK);
@@ -1540,16 +1588,22 @@ var createGate = (initial) => {
     get limit() {
       return limit;
     },
-    async enter() {
+    position(id) {
+      return waiting.findIndex((item) => item.id === id) + 1;
+    },
+    async enter(priority = false, id) {
       if (active < limit) {
         active++;
         return;
       }
-      await new Promise((resolve4) => waiting.push(resolve4));
+      await new Promise((resolve4) => {
+        const index = priority ? waiting.findIndex((item) => !item.priority) : -1;
+        waiting.splice(index < 0 ? waiting.length : index, 0, { resolve: resolve4, priority, id });
+      });
     },
     leave() {
       const nextInLine = active <= limit ? waiting.shift() : void 0;
-      if (nextInLine) nextInLine();
+      if (nextInLine) nextInLine.resolve();
       else active = Math.max(0, active - 1);
     },
     /** A higher limit lets waiting Heads in at once; a lower one takes effect as running Heads end. */
@@ -1557,7 +1611,7 @@ var createGate = (initial) => {
       limit = Math.max(1, next);
       while (active < limit && waiting.length > 0) {
         active++;
-        waiting.shift()();
+        waiting.shift().resolve();
       }
     }
   };
@@ -1672,6 +1726,23 @@ var notStarted = (id, model, cwd, reason, engine = "codebuddy", engineBound) => 
 async function realPaths2($, paths) {
   return realPaths($, paths);
 }
+async function reportPaths($, paths) {
+  const fallback = await realPaths2($, paths).catch(() => [...paths]);
+  return Promise.all(paths.map(async (path, index) => {
+    const full = canonical(path);
+    let parent = full;
+    const rest = [];
+    while (parent && parent !== ".") {
+      const stat2 = await $.fs.stat(parent, { resolve: true }).catch(() => void 0);
+      if (stat2?.realPath) return canonical([toSlashes(stat2.realPath), ...rest].join("/"));
+      const slash = parent.lastIndexOf("/");
+      if (slash < 0 || parent === "/" || /^[a-z]:\/$/i.test(parent)) break;
+      rest.unshift(parent.slice(slash + 1));
+      parent = slash === 0 ? "/" : slash === 2 && /^[a-z]:/i.test(parent) ? parent.slice(0, 3) : parent.slice(0, slash);
+    }
+    return canonical(fallback[index] ?? full);
+  }));
+}
 async function changedFiles($, since, dirs) {
   try {
     const ran = await runScript($, "changed-files.py", [String(since - 2e3), ...dirs]);
@@ -1759,7 +1830,9 @@ async function runRounds(steps) {
     () => void 0
   );
   const signal = controller.signal;
-  const first = steps.resume ? { prompt: followUpPrompt(task), maxTurns, resume: steps.resume } : { prompt: task + HEAD_RULES, maxTurns };
+  const shell = task.includes(SHELL_MARK);
+  const cleanTask = task.replace(SHELL_MARK, "");
+  const first = steps.resume ? { prompt: followUpPrompt(cleanTask, shell), maxTurns, resume: steps.resume } : { prompt: cleanTask + headRules(shell), maxTurns };
   let callsBefore = steps.calls();
   let silent = 0;
   const countRound = () => {
@@ -3545,7 +3618,8 @@ var CODEX_DENIAL = /\b(?:declined|rejected|denied)\b/i;
 var CODEX_SANDBOX = /permission denied|read-only file system|operation not permitted|EACCES|EROFS/i;
 var SANDBOX_TOOL = "sandbox";
 var newCodexState = () => ({ calls: /* @__PURE__ */ new Map(), files: /* @__PURE__ */ new Set(), denied: [], turns: 0, inputTokens: 0, outputTokens: 0, finalText: "", isCompleted: false });
-var codexToolOf = (item) => item.type === "mcp_tool_call" ? `${item.server ?? "mcp"}.${item.tool ?? "tool"}` : CODEX_TOOLS[item.type ?? ""];
+var codexTouched = (cwd, touched, state) => union(touched, [...state.files].map((file) => relativeTo(cwd, file)));
+var codexToolOf = (item) => item.type === "mcp_tool_call" ? `${item.server ?? "mcp"}.${item.tool ?? "tool"}` : CODEX_TOOLS[item.type ?? ""] ?? item.type;
 var foldCodexRow = (row, state) => {
   const events = [];
   if (row.type === "thread.started" && typeof row.thread_id === "string") state.threadId = row.thread_id;
@@ -3561,10 +3635,11 @@ var foldCodexRow = (row, state) => {
     const item = row.item;
     const isDone = row.type === "item.completed";
     if (item.type === "reasoning") events.push({ type: "thinking_start" });
-    else if (item.type === "agent_message" && isDone && typeof item.text === "string") state.finalText = item.text;
-    else {
+    else if (item.type === "agent_message") {
+      if (isDone && typeof item.text === "string") state.finalText = item.text;
+    } else {
       const tool = codexToolOf(item);
-      const id = item.id;
+      const id = item.id ?? `codex-${state.turns}`;
       if (tool && id) {
         if (!state.calls.has(id)) {
           const input = item.type === "command_execution" ? { command: item.command ?? "" } : item.type === "file_change" ? { file_path: item.changes?.[0]?.path ?? "" } : item.type === "web_search" ? { pattern: item.query ?? "" } : {};
@@ -3642,7 +3717,8 @@ var codexArgs = (a) => {
   ];
   if (a.effort) args.push("-c", `model_reasoning_effort=${tomlString(codexEffort(a.effort))}`);
   if (a.baseUrl) args.push("-c", `openai_base_url=${tomlString(a.baseUrl)}`);
-  args.push("--", ...a.resume ? [a.resume] : [], a.prompt);
+  args.push("--", ...a.resume ? [a.resume] : [], `${a.prompt}
+Skills you cannot read are unavailable here; never block on one unless the task names it.`);
   return args;
 };
 async function runRoundCodex($, argv, signal, onEvent) {
@@ -3650,6 +3726,7 @@ async function runRoundCodex($, argv, signal, onEvent) {
   state.finalText = "";
   state.failure = void 0;
   state.isCompleted = false;
+  state.calls.clear();
   const turnsBefore = state.turns;
   let isCapped = false;
   const { errors, exit } = await pump($, codexArgs(argv), argv.cwd, signal, async (line) => {
@@ -3819,7 +3896,7 @@ async function runCodexRounds($, head, filesystem, baseUrl, tempDir, outer, id) 
   const tokens = tokensText(state.inputTokens, state.outputTokens);
   const isDone = ending === "done";
   const stopped = outer.aborted ? stopReason(outer) : void 0;
-  await setRun($, id, {
+  await setRun($, id, (run) => ({
     state: isDone ? "done" : "failed",
     turns: state.turns,
     tokens,
@@ -3828,8 +3905,9 @@ async function runCodexRounds($, head, filesystem, baseUrl, tempDir, outer, id) 
     sessionId,
     files: files.map((file) => relativeTo(cwd, file)),
     summary: summaryOf(round.finalText),
+    touched: codexTouched(cwd, run.touched ?? [], state),
     activity: endActivity(ended, { maxTurns, minutes, stopped })
-  });
+  }));
   void refreshHeads($);
   const text = formatReport({
     id,
@@ -3971,8 +4049,9 @@ var ancestorDenyRules = (roots, entriesOf) => {
   const rules = [];
   for (const [base, names] of waysDown(roots)) {
     rules.push(`Edit(/${base}/*)`);
+    const down = new Set([...names].map((name) => name.toLowerCase()));
     for (const name of entriesOf(base || "/")) {
-      if (names.has(name)) continue;
+      if (down.has(name.toLowerCase())) continue;
       const path = `${base}/${name}`.slice(1);
       rules.push(`Edit(//${path})`, `Edit(//${path}/**)`);
     }
@@ -4053,6 +4132,7 @@ async function writeRulesNow($, cwd) {
   const path = rulesPath(cwd);
   const strict = await platformOf($) === "windows";
   let inFile = [];
+  let tasteExisted;
   if (await $.fs.exists(path)) {
     let existing;
     try {
@@ -4062,16 +4142,25 @@ async function writeRulesNow($, cwd) {
     }
     if (existing.managedBy !== OWNER) return RULES_TAKEN;
     inFile = Array.isArray(existing.hydraHeads) ? existing.hydraHeads : [];
+    tasteExisted = existing.hydraTasteExisted;
   }
   const heads2 = mergeHeads(inFile, [...projects.get(cwd)?.values() ?? []], await $.session.id(), await $.clock.now());
   if (heads2.length === 0) {
     searchOff.delete(cwd);
     if (await $.fs.exists(path)) await removeFile($, path);
     if (strict) await removeFile($, policyPath(cwd)).catch(() => void 0);
+    const taste = `${cwd.replace(/\/$/, "")}/.commandcode/taste`;
+    const tasteFile = `${taste}/taste.md`;
+    if (tasteExisted === false) {
+      const contents = await $.fs.read(tasteFile).catch(() => void 0);
+      if (contents === "") await removeFile($, tasteFile).catch(() => void 0);
+      await removeFile($, taste, true).catch(() => void 0);
+    }
     await removeFile($, `${cwd.replace(/\/$/, "")}/.commandcode`, true).catch(() => void 0);
     return void 0;
   }
   const writeDirs = writeDirsOf(heads2);
+  tasteExisted ??= await $.fs.exists(`${cwd.replace(/\/$/, "")}/.commandcode/taste`);
   const home = await homeOf($);
   let settings;
   if (strict) {
@@ -4087,7 +4176,7 @@ async function writeRulesNow($, cwd) {
     const outsideDeny = await outsideDenyRules($, [cwd, ...writeDirs]);
     settings = headSettings(heads2, outsideDeny, Boolean(envFile), guardCommand($.plugin.root, cwd, writeDirs), home);
   }
-  await writeAtomically($, path, JSON.stringify({ ...settings, hydraHeads: heads2 }, null, 2) + "\n");
+  await writeAtomically($, path, JSON.stringify({ ...settings, hydraHeads: heads2, hydraTasteExisted: tasteExisted }, null, 2) + "\n");
   const exclude = await $.process.run(["git", "-C", cwd, "rev-parse", "--git-path", "info/exclude"]).catch(() => null);
   if (exclude?.exitCode === 0) {
     const file = exclude.stdout.trim().replace(/\\/g, "/");
@@ -4163,6 +4252,7 @@ async function runRound($, argv, signal, onEvent, onSession = async () => void 0
   return {
     finalText: streamedText ?? (matched ? String(final?.finalText ?? "") : ""),
     sessionId: own,
+    startedSession: started,
     subtype: matched && typeof final?.subtype === "string" ? final.subtype : void 0,
     code: exit.code,
     signal: exit.signal,
@@ -4172,11 +4262,32 @@ async function runRound($, argv, signal, onEvent, onSession = async () => void 0
 var commandcodeStall = (call, cwd = "") => `stalled: no output for 10 min${call ? ` while running ${describeTool(call.toolName === "Shell" ? "shell_command" : call.toolName ?? "tool", call.input, cwd)}` : ""}`;
 async function runRoundAt($, argv, signal, onEvent, onSession) {
   const round = await runRound($, argv, signal, onEvent, onSession);
-  if (round.sessionId || !argv.effort || signal.aborted || round.signal === "idle") return { ...round, effort: argv.effort };
+  if (round.startedSession || !argv.effort || signal.aborted || round.signal === "idle") return { ...round, effort: argv.effort };
   if (/no reasoning effort/i.test(round.errors)) return { ...await runRound($, { ...argv, effort: void 0 }, signal, onEvent, onSession), effort: void 0 };
   const effort = /Unknown effort/i.test(round.errors) ? nearestEffort(argv.effort, supportedEfforts(round.errors)) : void 0;
   if (!effort || effort === argv.effort) return { ...round, effort: argv.effort };
   return { ...await runRound($, { ...argv, effort }, signal, onEvent, onSession), effort };
+}
+var TEMP_RULE = "\nTemporary files go in the project (cwd) or a writeDirs folder, never the engine scratchpad or /tmp, which are denied.";
+var NETWORK_ERROR = "Unable to connect to the API";
+var commandcodeEfforts = () => {
+  const mapped = /* @__PURE__ */ new Map();
+  return {
+    requested: (effort) => nearestEffort(effort, ["off", "low", "high", "max"]),
+    get: (effort) => mapped.has(effort) ? mapped.get(effort) : effort,
+    set: (effort, actual) => mapped.set(effort, actual)
+  };
+};
+async function retryNetwork(round, signal, turns, run, sleep, retried) {
+  const before = turns();
+  let result = await run(round);
+  for (let attempt = 1; attempt <= 2 && result.code === 6 && result.signal !== "idle" && result.errors.includes(NETWORK_ERROR) && result.sessionId && !signal.aborted && turns() - before < round.maxTurns; attempt++) {
+    await Promise.resolve(sleep(attempt * 3e4, signal)).catch(() => void 0);
+    if (signal.aborted || turns() - before >= round.maxTurns) break;
+    retried();
+    result = await run({ ...round, prompt: "The network cut you off; continue where you stopped.", maxTurns: round.maxTurns - (turns() - before), resume: result.sessionId });
+  }
+  return result;
 }
 async function runCommandCodeHead($, head, outer, id) {
   const { task, cwd, model, maxTurns, addDirs, writeDirs, minutes, effort, guarded } = head;
@@ -4218,17 +4329,27 @@ async function runLockedHead($, head, outer, id) {
   let turns = 0;
   const labels = /* @__PURE__ */ new Map();
   const counter = createCallCounter();
+  const mapped = commandcodeEfforts();
+  let networkRetries = 0;
   const onEvent = async (event) => {
     counter.see(event);
     if (event.type === "turn_end") turns++;
     await setRun($, id, (run) => applyEvent(run, event, labels, cwd));
   };
   const runRound2 = async (round2, signal) => {
-    const effort = await effortNow();
-    await setRun($, id, { effort });
-    const ran = await runRoundAt($, { ...round2, model, cwd, addDirs, effort }, signal, onEvent, (sessionId2) => setRun($, id, { sessionId: sessionId2 }));
-    if (ran.effort !== effort) await setRun($, id, { effort: ran.effort });
-    return ran;
+    const requested = mapped.requested(await effortNow());
+    return retryNetwork(round2, signal, () => turns, async (spec) => {
+      const effort = mapped.get(requested);
+      await setRun($, id, { effort });
+      const ran = await runRoundAt($, { ...spec, prompt: spec.prompt + TEMP_RULE, model, cwd, addDirs, effort }, signal, onEvent, (sessionId2) => setRun($, id, { sessionId: sessionId2 }));
+      if (ran.effort !== effort) {
+        mapped.set(requested, ran.effort);
+        await setRun($, id, { effort: ran.effort });
+      }
+      return ran;
+    }, (ms, retrySignal) => $.clock.sleep(ms, { signal: retrySignal }), () => {
+      networkRetries++;
+    });
   };
   const startedAt = await $.clock.now();
   await snapshotChangedFiles($, id, [cwd, ...head.writeDirs]);
@@ -4293,7 +4414,8 @@ async function runLockedHead($, head, outer, id) {
     restored: edits.restored,
     overwritten: edits.overwritten,
     alsoRan: edits.alsoRan
-  });
+  }) + (networkRetries ? `
+network: retried ${networkRetries} time(s) after 'Unable to connect to the API'` : "");
   return { text, fullText: round.finalText, isDone, failure: isDone ? void 0 : round.errors, files: report.files, ending, sessionId };
 }
 
@@ -4325,38 +4447,53 @@ async function runHead($, input, headModel, signal, id, engine = DEFAULT_ENGINE,
   const resume = sessionOf(input.resumeSession);
   if (resume) keepOwnEdits(id, strings(input.resumeFiles));
   const expected = expectedFiles(cwd, strings(input.files));
-  const queued = { id, task: task.slice(0, 200), model, state: "queued", turns: 0, maxTurns, activity: "waiting for a slot", cwd, engine, addDirs, writeDirs, shell, ...expected.length > 0 ? { expected } : {}, ...typeof input.tool_use_id === "string" && input.tool_use_id ? { callId: input.tool_use_id } : {} };
+  const queued = { id, task: task.slice(0, 200), model, state: "queued", turns: 0, maxTurns, activity: "waiting for a slot", cwd, engine, addDirs, writeDirs, shell, ...typeof input.hunt === "string" && input.hunt ? { hunt: input.hunt } : {}, ...expected.length > 0 ? { expected } : {}, ...typeof input.tool_use_id === "string" && input.tool_use_id ? { callId: input.tool_use_id } : {} };
   await updateRuns($, (list) => [...list, queued].slice(-RUN_HISTORY));
   await refreshStatus($);
-  await gate.enter();
-  if (signal.aborted) {
-    gate.leave();
-    await setRun($, id, { state: "failed", endedAt: await $.clock.now(), activity: stopReason(signal) });
-    await refreshStatus($);
-    return {
-      text: formatReport({ id, model, cwd, finished: false, rounds: 0, turns: 0, usd: 0, files: [], denied: [], finalText: "", exit: stopReason(signal), engine }),
-      isDone: false
-    };
-  }
-  const startedAt = await $.clock.now();
-  await setRun($, id, { state: "running", startedAt, activity: "starting" });
-  await updateTick($, () => startedAt);
+  await gate.enter(Boolean(input.resume || resume), id);
   try {
+    if (signal.aborted) {
+      await setRun($, id, { state: "failed", endedAt: await $.clock.now(), activity: stopReason(signal) });
+      await refreshStatus($);
+      return {
+        text: formatReport({ id, model, cwd, finished: false, rounds: 0, turns: 0, usd: 0, files: [], denied: [], finalText: "", exit: stopReason(signal), engine }),
+        isDone: false
+      };
+    }
+    const startedAt = await $.clock.now();
+    await setRun($, id, { state: "running", startedAt, activity: "starting" });
+    await updateTick($, () => startedAt);
     const dirs = [cwd, ...writeDirs];
     const before = await snapshotChangedFiles($, id, dirs);
     const checked = {};
     const ran = await runHeadInside($, { task, cwd, model, maxTurns, addDirs, writeDirs, shell, minutes, effort, engine, check, checkMinutes, files: strings(input.files), turnsGiven: input.maxTurns, resume, since: resume ? startedAt : void 0 }, signal, id, routing, checked);
     const times = await changedFileTimes($, startedAt, dirs);
     const entry = (await readRuns($)).find((run) => run.id === id);
-    const relativeTimes = Object.fromEntries(Object.entries(times).map(([file, time]) => [relativeTo(cwd, file), time]));
-    const relativeChecked = Object.fromEntries(Object.entries(checked).map(([file, time]) => [relativeTo(cwd, file), time]));
-    const attributed = attributeFiles(cwd, entry?.touched ?? [], [...Object.keys(times), ...ran.files ?? []], relativeTimes, relativeChecked);
+    const touched = entry?.touched ?? [];
+    const timeFiles = Object.keys(times);
+    const checkFiles = Object.keys(checked);
+    const files = ran.files ?? [];
+    const absolute = (file) => canonical(file.startsWith("/") || isWindowsPath(file) ? file : `${cwd}/${file}`);
+    const paths = await reportPaths($, [cwd, ...writeDirs, ...touched.map(absolute), ...timeFiles.map(absolute), ...checkFiles.map(absolute), ...files.map(absolute)]);
+    const realCwd = paths.shift() ?? cwd;
+    const realDirs = paths.splice(0, writeDirs.length);
+    const realTouched = paths.splice(0, touched.length);
+    const realTimes = paths.splice(0, timeFiles.length);
+    const realChecked = paths.splice(0, checkFiles.length);
+    const relativeTimes = Object.fromEntries(realTimes.map((file, index) => [relativeTo(realCwd, file), times[timeFiles[index]]]));
+    const relativeChecked = Object.fromEntries(realChecked.map((file, index) => [relativeTo(realCwd, file), checked[checkFiles[index]]]));
+    const attributed = attributeFiles(realCwd, realTouched, [...realTimes, ...paths], relativeTimes, relativeChecked);
     const stats = priorEditStats(cwd, await diffStat($, cwd, attributed.edits), before);
     await setRun($, id, { files: attributed.edits, touched: attributed.edits, stats });
-    const result = { ...ran, files: attributed.edits, text: withOtherWrites(withEdits(ran.text, cwd, attributed.edits, stats), attributed.check, attributed.folder) };
+    const report = withOutsideFiles(ran.text, realCwd, editedCount(ran.text) ? paths : [], realDirs);
+    const result = { ...ran, files: attributed.edits, text: withOtherWrites(withEdits(report, realCwd, attributed.edits, stats), attributed.check, attributed.folder) };
     const beside = expected.length > 0 ? overlappingHeads(await readRuns($), { id, cwd, startedAt, endedAt: await $.clock.now() }) : [];
     const scope = result.isDone || (result.files?.length ?? 0) > 0 ? scopeLines(cwd, expected, result.files ?? [], beside) : [];
     return scope.length > 0 ? { ...result, text: withSummary(result.text, scope) } : result;
+  } catch (error) {
+    await setRun($, id, { state: "failed", endedAt: await $.clock.now().catch(() => Date.now()), activity: String(error) }).catch(() => void 0);
+    await refreshStatus($).catch(() => void 0);
+    throw error;
   } finally {
     forgetChangedFiles(id);
     gate.leave();
@@ -4490,7 +4627,8 @@ async function startHead($, head, account, outer, id) {
   return { ...result, session: { id: result.sessionId, engine: head.engine, model: head.model, ...account ? { account: accountId(account) } : {} } };
 }
 async function startOn($, head, account, outer, id) {
-  const { task, cwd, model, maxTurns, addDirs, writeDirs, shell, minutes, effort, engine, guarded } = head;
+  const { cwd, model, maxTurns, addDirs, writeDirs, shell, minutes, effort, engine, guarded } = head;
+  const task = head.task + (shell && engine === "codex" ? SHELL_MARK : "");
   const env = accountEnv(account);
   const resume = head.resume?.id;
   if (engine === "agy") return runAgyHead($, { task, cwd, model, maxTurns, addDirs, writeDirs, shell, minutes, effort, tokenDir: account?.dir, guarded }, outer, id);
@@ -4919,7 +5057,8 @@ ${plan.heads.map((head) => head.task).join("\n")}`;
       }
     }
     const path = chosen.replace(/[.,;:!?]+$/, "");
-    if (found.has(path) || inside(path) || !await isThere(path)) continue;
+    const normalized = normalize(path);
+    if (found.has(path) || /\/\.claude\/hydra\/(hunts|heads)\//.test(normalized) || normalized.split("/").filter(Boolean).length <= 1 || normalized === "/private/tmp" || ["/dev", "/proc", "/sys", "/etc", "/usr", "/bin", "/sbin", "/opt", "/System", "/Library", "/Applications", "/private/var", "/var"].some((dir) => normalized === dir || normalized.startsWith(`${dir}/`)) || inside(path) || !await isThere(path)) continue;
     found.add(path);
   }
   return [...found].map((path) => `note: ${path} is outside every Head's folders; pass it in addDirs to let them read it`);
@@ -4966,7 +5105,7 @@ var doneNote = (ran) => {
 };
 var statusOf = (ran, hasSchema) => {
   if (ran.ending === "stopped") return "stopped";
-  if (ran.ending === "blocked" && ran.check === "passed") return "blocked";
+  if (ran.ending === "blocked") return "blocked";
   if (ran.check === "failed") return ran.ending === "blocked" ? "blocked" : "failed";
   if (!ran.isDone && ran.check === "passed" && ENDINGS2.includes(ran.ending ?? "")) return "done";
   if (ran.isDone && hasSchema && ran.data === void 0) return "invalid";
@@ -5017,7 +5156,7 @@ ${head.task}` : head.task, ...plan.schema ? { schema: plan.schema } : {} });
       } catch (error) {
         return failure(`could not run: ${String(error).slice(0, 300)}`);
       }
-      let outcome = outcomeOf2(head.name, ran, plan.schema !== void 0);
+      let outcome = { ...outcomeOf2(ran.id ?? head.name, ran, plan.schema !== void 0), namedFiles: head.files, cwd: ran.cwd ?? head.cwd };
       const review = async (author, suffix) => {
         const answers = await Promise.all((plan.refute?.lenses ?? []).map(async (lens, index) => {
           const engine = steps.refuterEngine(ran.engine, index);
@@ -5045,7 +5184,7 @@ ${head.task}` : head.task, ...plan.schema ? { schema: plan.schema } : {} });
           } catch {
           }
           if (fixed) {
-            const updated = outcomeOf2(head.name, fixed, plan.schema !== void 0);
+            const updated = { ...outcomeOf2(ran.id ?? head.name, fixed, plan.schema !== void 0), namedFiles: head.files, cwd: ran.cwd ?? head.cwd };
             updated.engine = ran.engine;
             if (ran.model !== void 0) updated.model = ran.model;
             else delete updated.model;
@@ -5087,6 +5226,22 @@ var formatHunt = (result, limit = 14e3) => {
   const blocks = result.outcomes.map((outcome) => {
     const refute = outcome.refute;
     const lines = [`## ${outcome.name} \xB7 ${outcome.engine || "no engine"} \xB7 ${outcome.status}${outcome.status === "blocked" && outcome.check === "passed" ? " (check passed)" : outcome.note ? ` (${outcome.note})` : outcome.check ? ` \xB7 check ${outcome.check}` : ""}${outcome.isCached ? " (cached)" : ""}${refute ? ` \xB7 refute: ${refute.verdict}${refute.by.length ? ` by ${refute.by.join(", ")}` : ""}${refute.fixRounds ? " after a fix" : ""}` : ""}${outcome.cost ? ` \xB7 ${outcome.cost}` : ""}`];
+    if (outcome.status === "blocked") {
+      const parts = outcome.summary.split("\n").map((line) => line.trim()).filter(Boolean);
+      const index = parts.findIndex((line) => /HEAD BLOCKED/i.test(line));
+      const reason = index >= 0 ? parts[index].replace(/^.*?HEAD BLOCKED\s*:?\s*/i, "") || parts[index - 1] : parts[0];
+      if (reason) lines.push(`BLOCKED: ${reason}`);
+    }
+    if (outcome.status === "done") {
+      let section = false;
+      for (const line of outcome.summary.split("\n")) {
+        if (/^\s*#{1,6}\s+/.test(line) || /^\s*(?:notes|unverified)\s*(?::|$)/i.test(line)) section = /^\s*(?:#{1,6}\s*)?(?:notes|unverified)\b/i.test(line);
+        if (section && /\b(not (yet )?(met|done|implemented|complete)|incomplete|remain(s)? incomplete|could not (finish|complete))\b/i.test(line)) {
+          lines.push(`\u26A0 the Head says: ${line.trim()}`);
+          break;
+        }
+      }
+    }
     if (outcome.status === "blocked" && outcome.check === "passed") {
       const before = outcome.summary.split(/HEAD BLOCKED/i)[0].trim().split("\n").filter(Boolean).slice(-3).join("\n");
       if (before) lines.push(`decision: ${before.slice(-600)}`);
@@ -5098,17 +5253,37 @@ var formatHunt = (result, limit = 14e3) => {
       lines.push(`  fallback: ${outcome.fallback}`);
     }
     if (outcome.files.length) lines.push(`edited: ${outcome.files.slice(0, 12).join(", ")}${outcome.files.length > 12 ? ` and ${outcome.files.length - 12} more` : ""}`);
+    if (outcome.namedFiles?.length) {
+      const cwd = outcome.cwd ?? "";
+      const named = outcome.namedFiles.map((file) => relativeTo(cwd, file));
+      const extra = [...new Set(outcome.files.map((file) => relativeTo(cwd, file)))].filter((file) => !named.includes(file));
+      if (extra.length) lines.push(`\u26A0 beyond its files (${extra.length}): ${extra.join(", ")}`);
+    }
     if (refute?.edited.length) lines.push(`\u26A0 a refuter changed files though told not to: ${refute.edited.join(", ")}`);
     if (refute?.problems.length) lines.push("open problems:", ...refute.problems.map((p) => `- [${p.severity}] ${p.file ? `${p.file}${p.line ? `:${p.line}` : ""}: ` : ""}${p.problem}`));
-    if (outcome.data !== void 0) lines.push(`data: ${JSON.stringify(outcome.data)}`);
+    if (outcome.data !== void 0) lines.push(`${outcome.status === "blocked" ? "data (from a blocked Head, not a result)" : "data"}: ${JSON.stringify(outcome.data)}`);
     else if (outcome.dataErrors?.length) lines.push(`no usable JSON: ${outcome.dataErrors.slice(0, 3).join("; ")}`, outcome.summary);
     else if (outcome.summary) lines.push(outcome.summary);
     if (outcome.reportPath) lines.push(`full report: ${outcome.reportPath}`);
     const block = lines.join("\n");
     if (block.length <= share) return block;
-    const marker = `
-\u2026 cut: read the full report${outcome.reportPath ? ` at ${outcome.reportPath}` : ""}`;
-    return share >= marker.length ? block.slice(0, share - marker.length) + marker : marker.slice(0, share);
+    const all = block.split("\n");
+    let kept = all.length;
+    let marker = "";
+    do {
+      kept--;
+      marker = `\u2026 cut (${all.length - kept} more lines): read the full report${outcome.reportPath ? ` at ${outcome.reportPath}` : ""}`;
+    } while (kept > 0 && all.slice(0, kept).join("\n").length + marker.length + 1 > share);
+    if (kept === 0 && all[0].length + marker.length + 1 > share) {
+      const part = all[0].slice(0, Math.max(0, share - marker.length - 1)).replace(/\s+\S*$/, "");
+      return [part, marker].filter(Boolean).join("\n");
+    }
+    const room = share - all.slice(0, kept).join("\n").length - marker.length - 2;
+    if (kept > 0 && room > 0 && all[kept].length > share - marker.length - 1) {
+      const part = all[kept].slice(0, room).replace(/\s+\S*$/, "");
+      if (part && /\s/.test(all[kept])) return [...all.slice(0, kept), part, marker].join("\n");
+    }
+    return [...all.slice(0, kept), marker].join("\n");
   });
   return [first, ...blocks].join("\n\n");
 };
@@ -5306,6 +5481,7 @@ var refuterModel = (engine, author) => author && engine === author.engine && isE
 var REFUTER_NAME = /-r\d+b?$/;
 var huntJobs = createQueue();
 var huntControllers = /* @__PURE__ */ new Map();
+var huntLive = /* @__PURE__ */ new Map();
 var HUNT_KEEP_MS = 7 * 864e5;
 var HUNT_STORE = "hunt-v1:";
 var storedHunt = (value) => {
@@ -5324,14 +5500,28 @@ async function runHuntJob($, job, signal) {
   const started = await readMode($);
   const pool = isAuto(started) ? poolOf(started) : [engineOf(started, launch.defaultEngine)];
   const ids = /* @__PURE__ */ new Map();
+  const live = /* @__PURE__ */ new Set();
+  huntLive.set(signal, live);
   const authors = /* @__PURE__ */ new Map();
   const asked = /* @__PURE__ */ new Map();
   let turn = 0;
   liveHunts++;
   if (pool.length > 1) gate.setLimit(HUNT_PARALLEL);
   try {
-    if (dir) await $.process.run(["/bin/mkdir", "-p", dir]).catch(() => void 0);
+    if (dir) {
+      await $.process.run(["/bin/mkdir", "-p", dir]).catch(() => void 0);
+      const root = await $.session.root().catch(() => void 0);
+      await $.fs.write(`${dir}/tasks.md`, [`# Hunt ${plan.name}`, ...plan.shared ? [`
+## Shared
+${plan.shared}`] : [], ...plan.heads.map((head) => `
+## ${head.name}
+engine: ${head.engine ?? engineOf(started, launch.defaultEngine)}
+cwd: ${head.cwd ?? root ?? ""}
+
+${head.task}`)].join("\n") + "\n").catch(() => void 0);
+    }
     const runOne = async (call) => {
+      if (signal.aborted) throw new Error("the hunt was stopped");
       const hydra = await readMode($);
       if (!hydra?.isOn) throw new Error("Hydra was turned off");
       const author = call.resume ? asked.get(call.resume) : void 0;
@@ -5343,12 +5533,15 @@ ${call.task}`, schema: call.schema } : call;
       const otherModel = REFUTER_NAME.test(call.name) && !head.model ? refuterModel(head.engine, authors.get(call.name.replace(REFUTER_NAME, ""))) : void 0;
       const prepared = await prepareHead($, hydra, { ...head, ...otherModel ? { model: otherModel } : {}, ...resume ? { resume: ids.get(resume) ?? resume } : {} }, launch);
       if ("deny" in prepared) throw new Error(prepared.deny);
+      if (signal.aborted) throw new Error("the hunt was stopped");
       ids.set(call.name, prepared.id);
+      prepared.input = { ...prepared.input, hunt: plan.name };
       const controller = new AbortController();
       const stop = () => controller.abort(typeof signal.reason === "string" ? signal.reason : "the hunt was stopped");
       if (signal.aborted) stop();
       else signal.addEventListener("abort", stop, { once: true });
       controllers.set(prepared.id, controller);
+      live.add(prepared.id);
       let structured;
       try {
         structured = await runStructured($, prepared, controller.signal, schema ?? prepared.schema, dir);
@@ -5358,9 +5551,10 @@ ${call.task}`, schema: call.schema } : call;
         const now = await $.clock.now();
         const minutes = run2?.startedAt !== void 0 ? Math.max(0, ((run2.endedAt ?? now) - run2.startedAt) / 6e4) : void 0;
         const details = [minutes !== void 0 ? `${minutes.toFixed(1)} min` : "", run2?.turns !== void 0 ? `${run2.turns} turns` : ""].filter(Boolean).join(" \xB7 ");
-        return { engine: run2?.engine ?? prepared.engine, isDone: false, ending: "stopped", files: [.../* @__PURE__ */ new Set([...run2?.files ?? [], ...run2?.touched ?? []])], summary: `Stopped ${signal.aborted ? "because the hunt was stopped" : "by the Lead"}${details ? ` \xB7 ${details}` : ""}${run2?.sessionId ? ` \xB7 resume: ${prepared.id}` : ""}`, isResumable: !!run2?.sessionId && RESUMABLE.has(run2.engine ?? prepared.engine) };
+        return { id: prepared.id, engine: run2?.engine ?? prepared.engine, isDone: false, ending: "stopped", files: [.../* @__PURE__ */ new Set([...run2?.files ?? [], ...run2?.touched ?? []])], summary: `Stopped ${signal.aborted ? "because the hunt was stopped" : "by the Lead"}${details ? ` \xB7 ${details}` : ""}${run2?.sessionId ? ` \xB7 resume: ${prepared.id}` : ""}`, isResumable: !!run2?.sessionId && RESUMABLE.has(run2.engine ?? prepared.engine) };
       } finally {
         controllers.delete(prepared.id);
+        live.delete(prepared.id);
         signal.removeEventListener("abort", stop);
       }
       await announceEnding($, prepared.id).catch(() => void 0);
@@ -5377,6 +5571,8 @@ ${call.task}`, schema: call.schema } : call;
       const fallback = fallbackOf(result2.text);
       const askedFor = { engine: typeof head.engine === "string" && head.engine ? head.engine : prepared.engine, ...typeof head.model === "string" && head.model ? { model: head.model } : {} };
       return {
+        id: prepared.id,
+        cwd,
         engine: run?.engine ?? prepared.engine,
         ...run?.model ? { model: run.model } : {},
         isDone: result2.isDone,
@@ -5476,6 +5672,7 @@ async function vetHunt($, hydra, plan, defaultEngine) {
   const firstCheck = plan.heads.find((head) => head.check)?.check;
   if (firstCheck && !await hasCheckConsent($, firstCheck)) return { deny: NO_CHECK_CONSENT };
   const pathNotes = await outsidePathNotes(plan, await $.session.root(), (path) => $.fs.stat(path).then(() => true, () => false)).catch(() => []);
+  if (pathNotes.length) return { deny: pathNotes.join("\n") };
   await refreshLimits($, [...vetted]);
   const limits = await coolingLines($, [...vetted]).catch(() => []);
   return { notes: [...unreadyNotes, ...pathNotes, ...limits.length > 0 ? [`limits now: ${limits.join("; ")} (Hydra moves these Heads to another route on its own)`] : []] };
@@ -5492,9 +5689,9 @@ async function runControl($, e, settings) {
     const head = hydra2?.isOn ? `Hydra on \xB7 ${headLine(hydra2, defaultEngine)} \xB7 effort ${effortModeOf(hydra2)}` : "Hydra off";
     const home = await homeOf($);
     const saved = home ? `
-Reports: ${home}/.claude/hydra/heads/${await $.session.id()}/<head>.md (a hunt's in ${home}/.claude/hydra/hunts/${await $.session.id()}/<hunt>/)` : "";
-    return { result: `${head}
-${listRuns(visibleRuns(await readRuns($)), now, (id) => controllers.has(id))}${saved}` };
+Reports: ${home}/.claude/hydra/heads/${await $.session.id()}/<head>.md (hunt Heads: ${home}/.claude/hydra/hunts/${await $.session.id()}/<hunt>/<head>.md)` : "";
+    return { result: `${head} \xB7 ${gate.limit} slots
+${listRuns(visibleRuns(await readRuns($)), now, (id) => controllers.has(id), (id) => gate.position(id), gate.limit)}${saved}` };
   }
   if (action === "stop") {
     const list = await readRuns($);
@@ -5570,7 +5767,7 @@ var HEAD_TOOL_DEF = {
       effort: { type: "string", enum: [...HEAD_EFFORTS], description: "Reasoning effort for this Head (default low). Use low when you will check the result, one level up on each retry after a failed check, max first only for subtle work you cannot check. Ignored while the person has fixed a level with /hydra effort=<level>." },
       maxMinutes: { type: "number", description: "Wall-clock limit before the Head is stopped (default 40); it then gets two minutes to write a handoff" },
       check: { type: "string", description: "Acceptance check: a shell command Hydra runs in cwd once the Head ends (e.g. ./gradlew testDebugUnitTest --tests LoginViewModelTest). It runs as the person, outside the Head's lockdown, so it can build and test what the Head cannot; the Head is told Hydra runs it. On a failure the Head is sent back in the same session with the output, one effort level up, at most twice. A Head that ran out of turns or time after editing is checked too. Scope it to what this Head changes: Heads running in the same cwd share the files. The person is asked once before the first check runs." },
-      checkMinutes: { type: "number", description: "Time limit for one run of the check, in minutes (default and maximum 10)" },
+      checkMinutes: { type: "number", description: "Time limit for one run of the check, in minutes (default 10, maximum 30)" },
       background: { type: "boolean", description: "Return at once; the report arrives later as a message. Use for parallel fan-out." },
       schema: { type: "object", description: "A JSON Schema (root type object, with properties) the Head's result must match: for findings, lists and verdicts you will merge or count. Hydra asks the Head for one fenced json block, checks it, and sends a reply without usable JSON back to the Head up to twice; the report's `json:` line says how it ended. Supported: type, properties, required, items, enum, minItems, maxItems." }
     },

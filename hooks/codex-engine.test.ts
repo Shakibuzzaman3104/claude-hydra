@@ -5,7 +5,7 @@
 import { expect, test } from 'claude-code/testing'
 import type { EngineInterface } from 'claude-code'
 
-import { codexArgs, codexEffort, codexFilesystem, foldCodexRow, newCodexState } from './engines/codex'
+import { codexArgs, codexEffort, codexFilesystem, codexTouched, foldCodexRow, newCodexState } from './engines/codex'
 import { commandOf, resetPlatform } from './lib/platform'
 
 test('limits Codex effort to supported levels', () => {
@@ -26,6 +26,29 @@ test('distinguishes failed commands from refused calls', () => {
   expect(state.denied.map(entry => entry.tool)).toEqual(['sandbox', 'shell_command'])
   foldCodexRow({ type: 'item.completed', item: { id: '3', type: 'command_execution', command: 'cat nope', status: 'failed', exit_code: 1, aggregated_output: 'cat: nope: No such file or directory' } }, state)
   expect(state.denied).toHaveLength(2)
+})
+
+test('credits all patch paths across rounds and resumed sessions', () => {
+  const state = newCodexState()
+  foldCodexRow({ type: 'item.completed', item: { id: '1', type: 'file_change', changes: [{ path: '/app/a' }, { path: '/app/b' }] } }, state)
+  foldCodexRow({ type: 'item.completed', item: { id: '2', type: 'file_change', changes: [{ path: 'c' }] } }, state)
+  expect(codexTouched('/app', ['earlier'], state)).toEqual(['earlier', 'a', 'b', 'c'])
+  const resumed = newCodexState()
+  foldCodexRow({ type: 'item.completed', item: { id: '1', type: 'file_change', changes: [{ path: '/app/d' }, { path: '/app/e' }] } }, resumed)
+  expect(codexTouched('/app', ['earlier'], resumed)).toEqual(['earlier', 'd', 'e'])
+})
+
+test('counts completed tool types and gives every round the skill rule', () => {
+  const state = newCodexState()
+  for (const [id, type] of ['view_image', 'mcp_tool_call', 'other_tool'].entries()) {
+    foldCodexRow({ type: 'item.completed', item: { id: String(id), type } }, state)
+  }
+  foldCodexRow({ type: 'item.completed', item: { id: 'message', type: 'agent_message' } }, state)
+  foldCodexRow({ type: 'item.completed', item: { id: 'reason', type: 'reasoning' } }, state)
+  foldCodexRow({ type: 'item.completed', item: { type: 'view_image' } }, state)
+  expect(state.turns).toBe(4)
+  const args = { prompt: 'work', model: 'gpt-6', maxTurns: 1, cwd: '/app', addDirs: [], filesystem: '{}' }
+  for (const resume of [undefined, 'thread']) expect(codexArgs({ ...args, resume }).at(-1)).toContain('Skills you cannot read are unavailable here; never block on one unless the task names it.')
 })
 
 test('grants only the supplied skill folders read access', () => {

@@ -11,10 +11,10 @@ import { isHeadEffort } from '../lib/effort'
 import { AGY_MODEL, DEFAULT_ENGINE, ENGINE_LABEL, FALLBACK_ORDER, agyBaseOf, modelAlternates, modelFor, modelOn, usagePoolOf, workbuddyEnv } from '../lib/engines'
 import type { Engine, Routing } from '../lib/engines'
 import { checkHead, checkMinutesOf, checkNote, runCheck, withSummary } from '../lib/check'
-import { RESUMABLE, addTokens, attributeFiles, editedCount, expectedFiles, formatReport, overlappingHeads, priorEditStats, relativeTo, scopeLines, strings, withEditStats, withEdits, withOtherWrites } from '../lib/format'
-import { DEFAULT_MINUTES, changedFileTimes, diffStat, forgetChangedFiles, gate, hasConsent, keepOwnEdits, notStarted, preflight, realPaths, refreshStatus, setRun, snapshotChangedFiles, stopReason } from '../lib/runtime'
+import { RESUMABLE, addTokens, attributeFiles, canonical, editedCount, expectedFiles, formatReport, overlappingHeads, priorEditStats, relativeTo, scopeLines, strings, withEditStats, withEdits, withOtherWrites, withOutsideFiles } from '../lib/format'
+import { DEFAULT_MINUTES, SHELL_MARK, changedFileTimes, diffStat, forgetChangedFiles, gate, hasConsent, keepOwnEdits, notStarted, preflight, realPaths, refreshStatus, reportPaths, setRun, snapshotChangedFiles, stopReason } from '../lib/runtime'
 import type { HeadResult, HeadSession } from '../lib/runtime'
-import { homeOf } from '../lib/platform'
+import { homeOf, isWindowsPath } from '../lib/platform'
 import { guardedPaths, ignoreChangedLine, ignoreChanges, snapshotIgnoreFiles } from '../lib/protect'
 import type { Guarded } from '../lib/protect'
 import { homeHeadRefusal, secretDirRefusal, union } from '../lib/safety'
@@ -63,39 +63,54 @@ export async function runHead($: EngineInterface, input: Record<string, unknown>
   if (resume) keepOwnEdits(id, strings(input.resumeFiles))
 
   const expected = expectedFiles(cwd, strings(input.files))
-  const queued: HeadRun = { id, task: task.slice(0, 200), model, state: 'queued', turns: 0, maxTurns, activity: 'waiting for a slot', cwd, engine, addDirs, writeDirs, shell, ...(expected.length > 0 ? { expected } : {}), ...(typeof input.tool_use_id === 'string' && input.tool_use_id ? { callId: input.tool_use_id } : {}) }
+  const queued: HeadRun = { id, task: task.slice(0, 200), model, state: 'queued', turns: 0, maxTurns, activity: 'waiting for a slot', cwd, engine, addDirs, writeDirs, shell, ...(typeof input.hunt === 'string' && input.hunt ? { hunt: input.hunt } : {}), ...(expected.length > 0 ? { expected } : {}), ...(typeof input.tool_use_id === 'string' && input.tool_use_id ? { callId: input.tool_use_id } : {}) }
   await updateRuns($, list => [...list, queued].slice(-RUN_HISTORY))
   await refreshStatus($)
-  await gate.enter()
-  if (signal.aborted) {
-    gate.leave()
-    await setRun($, id, { state: 'failed', endedAt: await $.clock.now(), activity: stopReason(signal) })
-    await refreshStatus($)
-    return {
-      text: formatReport({ id, model, cwd, finished: false, rounds: 0, turns: 0, usd: 0, files: [], denied: [], finalText: '', exit: stopReason(signal), engine }),
-      isDone: false,
-    }
-  }
-  const startedAt = await $.clock.now()
-  await setRun($, id, { state: 'running', startedAt, activity: 'starting' })
-  await updateTick($, () => startedAt)
+  await gate.enter(Boolean(input.resume || resume), id)
   try {
+    if (signal.aborted) {
+      await setRun($, id, { state: 'failed', endedAt: await $.clock.now(), activity: stopReason(signal) })
+      await refreshStatus($)
+      return {
+        text: formatReport({ id, model, cwd, finished: false, rounds: 0, turns: 0, usd: 0, files: [], denied: [], finalText: '', exit: stopReason(signal), engine }),
+        isDone: false,
+      }
+    }
+    const startedAt = await $.clock.now()
+    await setRun($, id, { state: 'running', startedAt, activity: 'starting' })
+    await updateTick($, () => startedAt)
     const dirs = [cwd, ...writeDirs]
     const before = await snapshotChangedFiles($, id, dirs)
     const checked: Record<string, number> = {}
     const ran = await runHeadInside($, { task, cwd, model, maxTurns, addDirs, writeDirs, shell, minutes, effort, engine, check, checkMinutes, files: strings(input.files), turnsGiven: input.maxTurns, resume, since: resume ? startedAt : undefined }, signal, id, routing, checked)
     const times = await changedFileTimes($, startedAt, dirs)
     const entry = (await readRuns($)).find(run => run.id === id)
-    const relativeTimes = Object.fromEntries(Object.entries(times).map(([file, time]) => [relativeTo(cwd, file), time]))
-    const relativeChecked = Object.fromEntries(Object.entries(checked).map(([file, time]) => [relativeTo(cwd, file), time]))
-    const attributed = attributeFiles(cwd, entry?.touched ?? [], [...Object.keys(times), ...(ran.files ?? [])], relativeTimes, relativeChecked)
+    const touched = entry?.touched ?? []
+    const timeFiles = Object.keys(times)
+    const checkFiles = Object.keys(checked)
+    const files = ran.files ?? []
+    const absolute = (file: string) => canonical(file.startsWith('/') || isWindowsPath(file) ? file : `${cwd}/${file}`)
+    const paths = await reportPaths($, [cwd, ...writeDirs, ...touched.map(absolute), ...timeFiles.map(absolute), ...checkFiles.map(absolute), ...files.map(absolute)])
+    const realCwd = paths.shift() ?? cwd
+    const realDirs = paths.splice(0, writeDirs.length)
+    const realTouched = paths.splice(0, touched.length)
+    const realTimes = paths.splice(0, timeFiles.length)
+    const realChecked = paths.splice(0, checkFiles.length)
+    const relativeTimes = Object.fromEntries(realTimes.map((file, index) => [relativeTo(realCwd, file), times[timeFiles[index]!]!]))
+    const relativeChecked = Object.fromEntries(realChecked.map((file, index) => [relativeTo(realCwd, file), checked[checkFiles[index]!]!]))
+    const attributed = attributeFiles(realCwd, realTouched, [...realTimes, ...paths], relativeTimes, relativeChecked)
     const stats = priorEditStats(cwd, await diffStat($, cwd, attributed.edits), before)
     await setRun($, id, { files: attributed.edits, touched: attributed.edits, stats })
-    const result = { ...ran, files: attributed.edits, text: withOtherWrites(withEdits(ran.text, cwd, attributed.edits, stats), attributed.check, attributed.folder) }
+    const report = withOutsideFiles(ran.text, realCwd, editedCount(ran.text) ? paths : [], realDirs)
+    const result = { ...ran, files: attributed.edits, text: withOtherWrites(withEdits(report, realCwd, attributed.edits, stats), attributed.check, attributed.folder) }
     // A Head that never got to write says nothing about the files it was given.
     const beside = expected.length > 0 ? overlappingHeads(await readRuns($), { id, cwd, startedAt, endedAt: await $.clock.now() }) : []
     const scope = result.isDone || (result.files?.length ?? 0) > 0 ? scopeLines(cwd, expected, result.files ?? [], beside) : []
     return scope.length > 0 ? { ...result, text: withSummary(result.text, scope) } : result
+  } catch (error) {
+    await setRun($, id, { state: 'failed', endedAt: await $.clock.now().catch(() => Date.now()), activity: String(error) }).catch(() => undefined)
+    await refreshStatus($).catch(() => undefined)
+    throw error
   } finally {
     forgetChangedFiles(id)
     gate.leave()
@@ -272,7 +287,8 @@ async function startHead($: EngineInterface, head: HeadSpec, account: Account | 
 }
 
 async function startOn($: EngineInterface, head: HeadSpec, account: Account | undefined, outer: AbortSignal, id: string): Promise<HeadResult> {
-  const { task, cwd, model, maxTurns, addDirs, writeDirs, shell, minutes, effort, engine, guarded } = head
+  const { cwd, model, maxTurns, addDirs, writeDirs, shell, minutes, effort, engine, guarded } = head
+  const task = head.task + (shell && engine === 'codex' ? SHELL_MARK : '')
   const env = accountEnv(account)
   const resume = head.resume?.id
   // An Antigravity conversation lives in the Head's own HOME, which is gone once it ends: a follow-up there starts fresh.

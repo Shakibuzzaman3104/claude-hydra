@@ -266,6 +266,7 @@ export const huntJobs = createQueue<HuntJob>()
 
 /** Each live hunt's stop switch, by its name. */
 export const huntControllers = new Map<string, AbortController>()
+export const huntLive = new Map<AbortSignal, Set<string>>()
 
 const HUNT_KEEP_MS = 7 * 86_400_000
 const HUNT_STORE = 'hunt-v1:'
@@ -292,6 +293,8 @@ export async function runHuntJob($: EngineInterface, job: HuntJob, signal: Abort
   const started = await readMode($)
   const pool = isAuto(started) ? poolOf(started) : [engineOf(started, launch.defaultEngine)]
   const ids = new Map<string, string>()
+  const live = new Set<string>()
+  huntLive.set(signal, live)
   const authors = new Map<string, { engine: string; model?: string }>()
   // What each Head was first asked, and whether its session can be continued: a fix for one that cannot starts fresh.
   const asked = new Map<string, { call: HeadCall; canContinue: boolean }>()
@@ -300,8 +303,13 @@ export async function runHuntJob($: EngineInterface, job: HuntJob, signal: Abort
   // One engine is one account's rate limit: only a pool of several takes more Heads at once.
   if (pool.length > 1) gate.setLimit(HUNT_PARALLEL)
   try {
-    if (dir) await $.process.run(['/bin/mkdir', '-p', dir]).catch(() => undefined)
+    if (dir) {
+      await $.process.run(['/bin/mkdir', '-p', dir]).catch(() => undefined)
+      const root = await $.session.root().catch(() => undefined)
+      await $.fs.write(`${dir}/tasks.md`, [`# Hunt ${plan.name}`, ...(plan.shared ? [`\n## Shared\n${plan.shared}`] : []), ...plan.heads.map(head => `\n## ${head.name}\nengine: ${head.engine ?? engineOf(started, launch.defaultEngine)}\ncwd: ${head.cwd ?? root ?? ''}\n\n${head.task}`)].join('\n') + '\n').catch(() => undefined)
+    }
     const runOne = async (call: HeadCall): Promise<HeadRan> => {
+      if (signal.aborted) throw new Error('the hunt was stopped')
       const hydra = await readMode($)
       if (!hydra?.isOn) throw new Error('Hydra was turned off')
       const author = call.resume ? asked.get(call.resume) : undefined
@@ -311,12 +319,15 @@ export async function runHuntJob($: EngineInterface, job: HuntJob, signal: Abort
       const otherModel = REFUTER_NAME.test(call.name) && !head.model ? refuterModel(head.engine, authors.get(call.name.replace(REFUTER_NAME, ''))) : undefined
       const prepared = await prepareHead($, hydra, { ...head, ...(otherModel ? { model: otherModel } : {}), ...(resume ? { resume: ids.get(resume) ?? resume } : {}) }, launch)
       if ('deny' in prepared) throw new Error(prepared.deny)
+      if (signal.aborted) throw new Error('the hunt was stopped')
       ids.set(call.name, prepared.id)
+      prepared.input = { ...prepared.input, hunt: plan.name }
       const controller = new AbortController()
       const stop = () => controller.abort(typeof signal.reason === 'string' ? signal.reason : 'the hunt was stopped')
       if (signal.aborted) stop()
       else signal.addEventListener('abort', stop, { once: true })
       controllers.set(prepared.id, controller)
+      live.add(prepared.id)
       let structured: Structured
       try {
         structured = await runStructured($, prepared, controller.signal, schema ?? prepared.schema, dir)
@@ -326,9 +337,10 @@ export async function runHuntJob($: EngineInterface, job: HuntJob, signal: Abort
         const now = await $.clock.now()
         const minutes = run?.startedAt !== undefined ? Math.max(0, ((run.endedAt ?? now) - run.startedAt) / 60000) : undefined
         const details = [minutes !== undefined ? `${minutes.toFixed(1)} min` : '', run?.turns !== undefined ? `${run.turns} turns` : ''].filter(Boolean).join(' · ')
-        return { engine: run?.engine ?? prepared.engine, isDone: false, ending: 'stopped', files: [...new Set([...(run?.files ?? []), ...(run?.touched ?? [])])], summary: `Stopped ${signal.aborted ? 'because the hunt was stopped' : 'by the Lead'}${details ? ` · ${details}` : ''}${run?.sessionId ? ` · resume: ${prepared.id}` : ''}`, isResumable: !!run?.sessionId && RESUMABLE.has((run.engine ?? prepared.engine) as Engine) }
+        return { id: prepared.id, engine: run?.engine ?? prepared.engine, isDone: false, ending: 'stopped', files: [...new Set([...(run?.files ?? []), ...(run?.touched ?? [])])], summary: `Stopped ${signal.aborted ? 'because the hunt was stopped' : 'by the Lead'}${details ? ` · ${details}` : ''}${run?.sessionId ? ` · resume: ${prepared.id}` : ''}`, isResumable: !!run?.sessionId && RESUMABLE.has((run.engine ?? prepared.engine) as Engine) }
       } finally {
         controllers.delete(prepared.id)
+        live.delete(prepared.id)
         signal.removeEventListener('abort', stop)
       }
       await announceEnding($, prepared.id).catch(() => undefined)
@@ -347,6 +359,7 @@ export async function runHuntJob($: EngineInterface, job: HuntJob, signal: Abort
       const askedFor = { engine: typeof head.engine === 'string' && head.engine ? head.engine : prepared.engine, ...(typeof head.model === 'string' && head.model ? { model: head.model } : {}) }
 
       return {
+        id: prepared.id, cwd,
         engine: run?.engine ?? prepared.engine,
         ...(run?.model ? { model: run.model } : {}),
         isDone: result.isDone,
@@ -460,6 +473,7 @@ export async function vetHunt($: EngineInterface, hydra: HydraMode, plan: HuntPl
   if (firstCheck && !(await hasCheckConsent($, firstCheck))) return { deny: NO_CHECK_CONSENT }
   // Read before any Head starts, so the Lead sees a limit or an unreadable path before the results come back.
   const pathNotes = await outsidePathNotes(plan, await $.session.root(), path => $.fs.stat(path).then(() => true, () => false)).catch(() => [])
+  if (pathNotes.length) return { deny: pathNotes.join('\n') }
   await refreshLimits($, [...vetted])
   const limits = await coolingLines($, [...vetted]).catch(() => [])
   return { notes: [...unreadyNotes, ...pathNotes, ...(limits.length > 0 ? [`limits now: ${limits.join('; ')} (Hydra moves these Heads to another route on its own)`] : [])] }

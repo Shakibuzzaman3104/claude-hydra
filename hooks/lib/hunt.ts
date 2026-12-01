@@ -4,6 +4,7 @@
  */
 import type { Schema } from './schema'
 import { schemaProblem } from './schema'
+import { relativeTo } from './format'
 
 export const HUNT_MAX_HEADS = 24
 export const HUNT_MAX_LENSES = 3
@@ -19,8 +20,8 @@ export type HeadStatus = 'done' | 'partial' | 'blocked' | 'unfinished' | 'failed
 export type HeadCall = HuntHead & { schema?: Schema; resume?: string }
 /** What a Head was asked to run on, before Hydra moved it. */
 export type HeadAsked = { engine: string; model?: string }
-export type HeadRan = { engine: string; model?: string; isDone: boolean; ending?: string; check?: 'passed' | 'failed' | 'unknown'; files: string[]; summary: string; data?: unknown; dataErrors?: string[]; reportPath?: string; cost?: string; minutes?: number; turns?: number; /** The route trail from the report's `fallback:` line, when Hydra moved the Head. */ fallback?: string; /** The engine and model the Head was asked for, kept when it ended somewhere else. */ asked?: HeadAsked; isResumable: boolean }
-export type HeadOutcome = { name: string; engine: string; model?: string; status: HeadStatus; isCached: boolean; check?: 'passed' | 'failed' | 'unknown'; files: string[]; summary: string; data?: unknown; dataErrors?: string[]; reportPath?: string; cost?: string; /** Why a Head that did not finish still counts as done, e.g. `out of time, check passed`. */ note?: string; /** The files a reading Head changed in its fix round, though it was told not to. */ readingChanged?: string[]; /** The route trail from the report's `fallback:` line, when Hydra moved the Head. */ fallback?: string; /** The engine and model the Head was asked for, kept when it ended somewhere else. */ asked?: HeadAsked; refute?: { verdict: Verdict; by: string[]; problems: Problem[]; fixRounds: number; edited: string[] } }
+export type HeadRan = { id?: string; cwd?: string; engine: string; model?: string; isDone: boolean; ending?: string; check?: 'passed' | 'failed' | 'unknown'; files: string[]; summary: string; data?: unknown; dataErrors?: string[]; reportPath?: string; cost?: string; minutes?: number; turns?: number; /** The route trail from the report's `fallback:` line, when Hydra moved the Head. */ fallback?: string; /** The engine and model the Head was asked for, kept when it ended somewhere else. */ asked?: HeadAsked; isResumable: boolean }
+export type HeadOutcome = { name: string; cwd?: string; namedFiles?: string[]; engine: string; model?: string; status: HeadStatus; isCached: boolean; check?: 'passed' | 'failed' | 'unknown'; files: string[]; summary: string; data?: unknown; dataErrors?: string[]; reportPath?: string; cost?: string; /** Why a Head that did not finish still counts as done, e.g. `out of time, check passed`. */ note?: string; /** The files a reading Head changed in its fix round, though it was told not to. */ readingChanged?: string[]; /** The route trail from the report's `fallback:` line, when Hydra moved the Head. */ fallback?: string; /** The engine and model the Head was asked for, kept when it ended somewhere else. */ asked?: HeadAsked; refute?: { verdict: Verdict; by: string[]; problems: Problem[]; fixRounds: number; edited: string[] } }
 export type HuntResult = { name: string; outcomes: HeadOutcome[]; missing: string[] }
 export type HuntSteps = { plan: HuntPlan; cache: Readonly<Record<string, HeadOutcome>>; runHead: (call: HeadCall) => Promise<HeadRan>; refuterEngine: (author: string, index: number) => string | undefined; save: (key: string, outcome: HeadOutcome) => Promise<void>; isAborted: () => boolean }
 
@@ -103,7 +104,8 @@ export const outsidePathNotes = async (plan: HuntPlan, root: string | undefined,
       }
     }
     const path = chosen.replace(/[.,;:!?]+$/, '')
-    if (found.has(path) || inside(path) || !(await isThere(path))) continue
+    const normalized = normalize(path)
+    if (found.has(path) || /\/\.claude\/hydra\/(hunts|heads)\//.test(normalized) || normalized.split('/').filter(Boolean).length <= 1 || normalized === '/private/tmp' || ['/dev', '/proc', '/sys', '/etc', '/usr', '/bin', '/sbin', '/opt', '/System', '/Library', '/Applications', '/private/var', '/var'].some(dir => normalized === dir || normalized.startsWith(`${dir}/`)) || inside(path) || !(await isThere(path))) continue
     found.add(path)
   }
   return [...found].map(path => `note: ${path} is outside every Head's folders; pass it in addDirs to let them read it`)
@@ -150,7 +152,7 @@ const doneNote = (ran: HeadRan): string | undefined => {
 
 export const statusOf = (ran: HeadRan, hasSchema: boolean): HeadStatus => {
   if (ran.ending === 'stopped') return 'stopped'
-  if (ran.ending === 'blocked' && ran.check === 'passed') return 'blocked'
+  if (ran.ending === 'blocked') return 'blocked'
   if (ran.check === 'failed') return ran.ending === 'blocked' ? 'blocked' : 'failed'
   if (!ran.isDone && ran.check === 'passed' && ENDINGS.includes(ran.ending ?? '')) return 'done'
   if (ran.isDone && hasSchema && ran.data === undefined) return 'invalid'
@@ -192,7 +194,7 @@ export async function runHunt(steps: HuntSteps): Promise<HuntResult> {
       if (steps.isAborted()) return failure('not started: the hunt was stopped')
       let ran: HeadRan
       try { ran = await steps.runHead({ ...head, task: plan.shared ? `${plan.shared}\n\n${head.task}` : head.task, ...(plan.schema ? { schema: plan.schema } : {}) }) } catch (error) { return failure(`could not run: ${String(error).slice(0, 300)}`) }
-      let outcome = outcomeOf(head.name, ran, plan.schema !== undefined)
+      let outcome: HeadOutcome = { ...outcomeOf(ran.id ?? head.name, ran, plan.schema !== undefined), namedFiles: head.files, cwd: ran.cwd ?? head.cwd }
       const review = async (author: HeadRan, suffix: string) => {
         const answers = await Promise.all((plan.refute?.lenses ?? []).map(async (lens, index) => {
           const engine = steps.refuterEngine(ran.engine, index)
@@ -212,7 +214,7 @@ export async function runHunt(steps: HuntSteps): Promise<HuntResult> {
           let fixed: HeadRan | undefined
           try { fixed = await steps.runHead({ ...head, name: `${head.name}-fix`, resume: head.name, task: fixTask(first.problems, isReading), ...(plan.schema ? { schema: plan.schema } : {}) }) } catch { /* Keep the original result. */ }
           if (fixed) {
-            const updated = outcomeOf(head.name, fixed, plan.schema !== undefined)
+            const updated: HeadOutcome = { ...outcomeOf(ran.id ?? head.name, fixed, plan.schema !== undefined), namedFiles: head.files, cwd: ran.cwd ?? head.cwd }
             updated.engine = ran.engine
             if (ran.model !== undefined) updated.model = ran.model
             else delete updated.model
@@ -253,6 +255,19 @@ export const formatHunt = (result: HuntResult, limit = 14000): string => {
   const blocks = result.outcomes.map(outcome => {
     const refute = outcome.refute
     const lines = [`## ${outcome.name} · ${outcome.engine || 'no engine'} · ${outcome.status}${outcome.status === 'blocked' && outcome.check === 'passed' ? ' (check passed)' : outcome.note ? ` (${outcome.note})` : outcome.check ? ` · check ${outcome.check}` : ''}${outcome.isCached ? ' (cached)' : ''}${refute ? ` · refute: ${refute.verdict}${refute.by.length ? ` by ${refute.by.join(', ')}` : ''}${refute.fixRounds ? ' after a fix' : ''}` : ''}${outcome.cost ? ` · ${outcome.cost}` : ''}`]
+    if (outcome.status === 'blocked') {
+      const parts = outcome.summary.split('\n').map(line => line.trim()).filter(Boolean)
+      const index = parts.findIndex(line => /HEAD BLOCKED/i.test(line))
+      const reason = index >= 0 ? parts[index]!.replace(/^.*?HEAD BLOCKED\s*:?\s*/i, '') || parts[index - 1] : parts[0]
+      if (reason) lines.push(`BLOCKED: ${reason}`)
+    }
+    if (outcome.status === 'done') {
+      let section = false
+      for (const line of outcome.summary.split('\n')) {
+        if (/^\s*#{1,6}\s+/.test(line) || /^\s*(?:notes|unverified)\s*(?::|$)/i.test(line)) section = /^\s*(?:#{1,6}\s*)?(?:notes|unverified)\b/i.test(line)
+        if (section && /\b(not (yet )?(met|done|implemented|complete)|incomplete|remain(s)? incomplete|could not (finish|complete))\b/i.test(line)) { lines.push(`⚠ the Head says: ${line.trim()}`); break }
+      }
+    }
     if (outcome.status === 'blocked' && outcome.check === 'passed') {
       const before = outcome.summary.split(/HEAD BLOCKED/i)[0]!.trim().split('\n').filter(Boolean).slice(-3).join('\n')
       if (before) lines.push(`decision: ${before.slice(-600)}`)
@@ -264,16 +279,34 @@ export const formatHunt = (result: HuntResult, limit = 14000): string => {
       lines.push(`  fallback: ${outcome.fallback}`)
     }
     if (outcome.files.length) lines.push(`edited: ${outcome.files.slice(0, 12).join(', ')}${outcome.files.length > 12 ? ` and ${outcome.files.length - 12} more` : ''}`)
+    if (outcome.namedFiles?.length) {
+      const cwd = outcome.cwd ?? ''
+      const named = outcome.namedFiles.map(file => relativeTo(cwd, file))
+      const extra = [...new Set(outcome.files.map(file => relativeTo(cwd, file)))].filter(file => !named.includes(file))
+      if (extra.length) lines.push(`⚠ beyond its files (${extra.length}): ${extra.join(', ')}`)
+    }
     if (refute?.edited.length) lines.push(`⚠ a refuter changed files though told not to: ${refute.edited.join(', ')}`)
     if (refute?.problems.length) lines.push('open problems:', ...refute.problems.map(p => `- [${p.severity}] ${p.file ? `${p.file}${p.line ? `:${p.line}` : ''}: ` : ''}${p.problem}`))
-    if (outcome.data !== undefined) lines.push(`data: ${JSON.stringify(outcome.data)}`)
+    if (outcome.data !== undefined) lines.push(`${outcome.status === 'blocked' ? 'data (from a blocked Head, not a result)' : 'data'}: ${JSON.stringify(outcome.data)}`)
     else if (outcome.dataErrors?.length) lines.push(`no usable JSON: ${outcome.dataErrors.slice(0, 3).join('; ')}`, outcome.summary)
     else if (outcome.summary) lines.push(outcome.summary)
     if (outcome.reportPath) lines.push(`full report: ${outcome.reportPath}`)
     const block = lines.join('\n')
     if (block.length <= share) return block
-    const marker = `\n… cut: read the full report${outcome.reportPath ? ` at ${outcome.reportPath}` : ''}`
-    return share >= marker.length ? block.slice(0, share - marker.length) + marker : marker.slice(0, share)
+    const all = block.split('\n')
+    let kept = all.length
+    let marker = ''
+    do { kept--; marker = `… cut (${all.length - kept} more lines): read the full report${outcome.reportPath ? ` at ${outcome.reportPath}` : ''}` } while (kept > 0 && all.slice(0, kept).join('\n').length + marker.length + 1 > share)
+    if (kept === 0 && all[0]!.length + marker.length + 1 > share) {
+      const part = all[0]!.slice(0, Math.max(0, share - marker.length - 1)).replace(/\s+\S*$/, '')
+      return [part, marker].filter(Boolean).join('\n')
+    }
+    const room = share - all.slice(0, kept).join('\n').length - marker.length - 2
+    if (kept > 0 && room > 0 && all[kept]!.length > share - marker.length - 1) {
+      const part = all[kept]!.slice(0, room).replace(/\s+\S*$/, '')
+      if (part && /\s/.test(all[kept]!)) return [...all.slice(0, kept), part, marker].join('\n')
+    }
+    return [...all.slice(0, kept), marker].join('\n')
   })
   return [first, ...blocks].join('\n\n')
 }

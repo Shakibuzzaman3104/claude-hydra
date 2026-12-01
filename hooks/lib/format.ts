@@ -388,13 +388,17 @@ export const stopRuns = (list: readonly HeadRun[], ids: readonly string[] | 'all
   )
 
 /** One line per Head for the Lead: id, state, turns, elapsed, what it is doing, the task's start. */
-export const listRuns = (list: readonly HeadRun[], now: number, isLiveProcess: (id: string) => boolean) =>
+export const listRuns = (list: readonly HeadRun[], now: number, isLiveProcess: (id: string) => boolean, position: (id: string) => number = () => 0, limit = 0) =>
   list.length === 0
     ? 'No Heads in this session.'
     : list
         .map(run => {
           const ghost = (run.state === 'running' || run.state === 'queued') && !isLiveProcess(run.id) ? ' · NO LIVE PROCESS' : ''
-          return `${run.id} · ${run.state}${ghost} · ${countsOf(run)} · ${elapsedOf(run, now)} · ${nowLine(run)} · ${run.task.slice(0, 80)}`
+          const place = run.state === 'queued' ? position(run.id) : 0
+          const suffix = place % 100 >= 11 && place % 100 <= 13 ? 'th' : place % 10 === 1 ? 'st' : place % 10 === 2 ? 'nd' : place % 10 === 3 ? 'rd' : 'th'
+          const queue = place ? ` · ${place}${suffix} in line, ${limit} slots all busy` : ''
+          const hunt = (run as HeadRun & { hunt?: string }).hunt
+          return `${run.id} · ${run.state}${queue}${ghost}${hunt ? ` · hunt ${hunt}` : ''} · ${countsOf(run)} · ${elapsedOf(run, now)} · ${nowLine(run)} · ${run.task.slice(0, 80)}`
         })
         .join('\n')
 
@@ -409,14 +413,35 @@ export const strings = (value: unknown) => (Array.isArray(value) ? value.filter(
 /** A path as compared: a drive or UNC path with forward slashes and in lower case, as Windows matches it. */
 const comparable = (path: string) => (isWindowsPath(path) ? toSlashes(path).toLowerCase() : path)
 
+export const canonical = (path: string): string => {
+  if (!path) return path
+  const text = toSlashes(path)
+  const prefix = text.startsWith('//') ? '//' : text.startsWith('/') ? '/' : /^[a-z]:\//i.test(text) ? text.slice(0, 3) : ''
+  const parts: string[] = []
+  for (const part of text.slice(prefix.length).split('/')) {
+    if (!part || part === '.') continue
+    if (part === '..' && parts.length > 0 && parts[parts.length - 1] !== '..') parts.pop()
+    else if (part !== '..' || !prefix) parts.push(part)
+  }
+  return prefix + parts.join('/') || '.'
+}
+
 export const relativeTo = (cwd: string, path: string) => {
-  const root = comparable(cwd).replace(/\/$/, '') + '/'
-  return comparable(path).startsWith(root) ? toSlashes(path).slice(root.length) : path
+  const root = comparable(canonical(cwd)).replace(/\/$/, '') + '/'
+  const file = canonical(path)
+  return comparable(file).startsWith(root) ? toSlashes(file).slice(root.length) : file
 }
 
 /** Files written outside the project and outside every folder the Head was let write to. */
-export const outsideFiles = (cwd: string, files: readonly string[], writeDirs: readonly string[] = []) =>
-  files.filter(file => (file.startsWith('/') || isWindowsPath(file)) && ![cwd, ...writeDirs].some(root => isWithin(comparable(file), comparable(root))))
+export const outsideFiles = (cwd: string, files: readonly string[], writeDirs: readonly string[] = []) => {
+  const seen = new Set<string>()
+  return files.filter(file => {
+    const path = comparable(canonical(file))
+    if (seen.has(path)) return false
+    seen.add(path)
+    return (file.startsWith('/') || isWindowsPath(file)) && ![cwd, ...writeDirs].some(root => isWithin(path, comparable(canonical(root))))
+  })
+}
 
 /** How the person resumes a Head's session by hand: `opencode run -s <id>` for OpenCode, `<cli> --resume <id>` for the rest. */
 export const resumeCommand = (engine: Engine) => (engine === 'opencode' ? 'opencode run -s' : `${ENGINE_BIN[engine]} --resume`)
@@ -469,7 +494,8 @@ export const editedLine = (cwd: string, files: readonly string[], stats: Readonl
     const relative = relativeTo(cwd, file)
     return stats[relative] ? `${relative} (${stats[relative]})` : relative
   }
-  return files.length > 0 ? `edited (${files.length}): ${files.map(edited).join(', ')}` : 'edited: nothing'
+  const unique = [...new Set(files.map(file => relativeTo(cwd, file)))]
+  return unique.length > 0 ? `edited (${unique.length}): ${unique.map(edited).join(', ')}` : 'edited: nothing'
 }
 
 /** Stats that lost lines and gained none, as `parseDiffStat` writes them: `+0 −305`. */
@@ -521,6 +547,14 @@ export const withEdits = (report: string, cwd: string, files: readonly string[],
   const summary = summaryOfReport(report)
   const cleaned = files.length === 0 ? summary.replace(/^⚠ the Head says it changed nothing, but files changed: [^\n]*(?:\n|$)/m, '') : summary
   return cleaned.replace(EDITED_LINE, () => editedLine(cwd, files, stats)) + report.slice(summary.length)
+}
+
+export const withOutsideFiles = (report: string, cwd: string, files: readonly string[], writeDirs: readonly string[]) => {
+  const summary = summaryOfReport(report)
+  const outside = outsideFiles(cwd, files, writeDirs)
+  const warning = outside.length ? `⚠ WROTE OUTSIDE THE PROJECT (${outside.length}): ${outside.join(', ')}\n` : ''
+  const cleaned = summary.replace(/^⚠ WROTE OUTSIDE THE PROJECT \(\d+\): [^\n]*(?:\n|$)/m, '')
+  return cleaned.replace(EDITED_LINE, match => warning + match) + report.slice(summary.length)
 }
 
 /** Separates file-tool edits from check output and other writes in the folder. */
@@ -635,7 +669,7 @@ export const formatReport = (head: {
   lines.push(editedLine(head.cwd, ownFiles, head.stats))
   if (folderFiles.length > 0) lines.push(`${FOLDER_LABEL}: ${folderFiles.slice(0, 8).join(', ')}${folderFiles.length > 8 ? ` and ${folderFiles.length - 8} more` : ''}`)
   if (head.reverted && head.reverted.length > 0) lines.push(`⚠ put back to the committed version during this Head (uncommitted edits there are gone): ${head.reverted.map(file => relativeTo(head.cwd, file)).join(', ')}`)
-  if (head.deleted && head.deleted.length > 0) lines.push(`deleted (were new, never committed): ${head.deleted.map(file => relativeTo(head.cwd, file)).join(', ')}`)
+  if (head.deleted && head.deleted.length > 0) lines.push(`deleted during this Head (had uncommitted edits or were new at the start): ${head.deleted.map(file => relativeTo(head.cwd, file)).join(', ')}`)
   if (head.restored && head.restored.length > 0) lines.push(`⚠ rewritten during this Head and now identical to the committed version (if anyone edited them while it ran, those edits are gone): ${head.restored.map(file => relativeTo(head.cwd, file)).join(', ')}`)
   if (head.overwritten && head.overwritten.length > 0) lines.push(`⚠ changed files that already had uncommitted edits before this Head started: ${head.overwritten.map(file => relativeTo(head.cwd, file)).join(', ')}`)
   if (head.alsoRan && head.alsoRan.length > 0) lines.push(`⚠ ${head.alsoRan.join(', ')} also ran in this folder during this Head; the edited list may include their files`)

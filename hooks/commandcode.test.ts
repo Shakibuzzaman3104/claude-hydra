@@ -4,7 +4,7 @@
  */
 import { expect, test } from 'claude-code/testing'
 import type { EngineInterface } from 'claude-code'
-import { findEnvFile, PROJECT_DENY, runRound, SEARCH_DENY, sessionReport } from './engines/commandcode'
+import { commandcodeEfforts, findEnvFile, PROJECT_DENY, retryNetwork, runRound, runRoundAt, SEARCH_DENY, sessionReport, TEMP_RULE } from './engines/commandcode'
 import { resetPlatform } from './lib/platform'
 import { runRounds } from './lib/rounds'
 
@@ -31,6 +31,74 @@ const stream = (lines: object[], after?: () => void, idle = false) => {
 const args = { prompt: 'task', model: 'm', maxTurns: 10, cwd: '/p', addDirs: [] }
 const start = (id: string) => ({ type: 'event', event: { type: 'run_start', sessionId: id } })
 const end = (text: string) => ({ type: 'event', event: { type: 'run_end', result: { finalText: text } } })
+
+test('each round maps requested effort and remembers a model fallback', () => {
+  const efforts = commandcodeEfforts()
+  expect(efforts.get(efforts.requested('medium'))).toBe('high')
+  efforts.set('high', 'max')
+  expect(efforts.get(efforts.requested('medium'))).toBe('max')
+  expect(efforts.get(efforts.requested('low'))).toBe('low')
+})
+
+test('an unsupported effort on resume retries in the same session', async () => {
+  resetPlatform()
+  const $ = stream([])
+  const calls: string[][] = []
+  $.process.spawn = ((options: { argv: readonly string[] }) => {
+    calls.push([...options.argv])
+    const first = calls.length === 1
+    let sent = false
+    return {
+      result: Promise.resolve({ code: first ? 1 : 0 }),
+      next: async () => sent ? { done: true } : (sent = true, { done: false, value: { stream: first ? 'stderr' : 'stdout', text: first ? 'Unknown effort "medium". Supported: off, low, high, max.' : JSON.stringify(end('HEAD DONE')) + '\n' } }),
+      return: async () => ({ done: true }),
+    }
+  }) as unknown as typeof $.process.spawn
+  const result = await runRoundAt($, { ...args, effort: 'medium', resume: 'own' }, new AbortController().signal, async () => undefined, async () => undefined)
+  expect(result.effort).toBe('high')
+  expect(calls.map(call => call[call.indexOf('--resume') + 1])).toEqual(['own', 'own'])
+  expect(calls.map(call => call[call.indexOf('--effort') + 1])).toEqual(['medium', 'high'])
+  resetPlatform()
+})
+
+test('network failures resume twice with backoff and remaining turns', async () => {
+  const calls: { prompt: string; maxTurns: number; resume?: string }[] = []
+  const delays: number[] = []
+  let turns = 0
+  let retries = 0
+  const result = await retryNetwork({ prompt: 'task', maxTurns: 10 }, new AbortController().signal, () => turns, async round => {
+    calls.push(round)
+    turns++
+    return { code: calls.length < 3 ? 6 : 0, sessionId: 'own', finalText: '', errors: calls.length < 3 ? 'Error: Unable to connect to the API. Please check your network connection.' : '' }
+  }, async ms => { delays.push(ms) }, () => { retries++ })
+  expect(result.code).toBe(0)
+  expect(delays).toEqual([30_000, 60_000])
+  expect(calls.map(call => [call.resume, call.maxTurns])).toEqual([[undefined, 10], ['own', 9], ['own', 8]])
+  expect(calls[1]!.prompt).toContain('network cut you off')
+  expect(retries).toBe(2)
+  expect(TEMP_RULE).toContain('never the engine scratchpad or /tmp')
+})
+
+test('network retries ignore other failures and respect aborts', async () => {
+  for (const failure of [
+    { code: 6, signal: undefined, errors: 'another error' },
+    { code: 6, signal: 'idle', errors: 'Unable to connect to the API' },
+  ]) {
+    let calls = 0
+    await retryNetwork({ prompt: 'task', maxTurns: 2 }, new AbortController().signal, () => 0, async () => {
+      calls++
+      return { ...failure, sessionId: 'own', finalText: '' }
+    }, async () => undefined, () => undefined)
+    expect(calls).toBe(1)
+  }
+  const controller = new AbortController()
+  let calls = 0
+  await retryNetwork({ prompt: 'task', maxTurns: 2 }, controller.signal, () => 0, async () => {
+    calls++
+    return { code: 6, sessionId: 'own', finalText: '', errors: 'Unable to connect to the API' }
+  }, async () => { controller.abort() }, () => undefined)
+  expect(calls).toBe(1)
+})
 
 test('idle watchdog retains the session and names the running shell command', async () => {
   resetPlatform()

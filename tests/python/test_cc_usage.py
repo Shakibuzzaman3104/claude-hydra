@@ -147,6 +147,36 @@ def test_report_since_a_time_counts_only_what_a_continued_head_did(home, project
     assert report["toolCalls"] == 1
 
 
+def test_report_validates_and_normalizes_edited_paths(home, projects):
+    long_path = "/proj/" + "a" * 170
+    rows = []
+    inputs = [
+        {"file_path": "/proj/tools/../internal/./handler.go"},
+        {"path": "/proj/internal/handler.go"},
+        {"file_path": long_path},
+        {"file_path": ["/proj/list.py"]},
+        {"file_path": "/proj/file\ncontent"},
+        {"file_path": "WordFight/UI/Stats/PartDetailPlaceholder\" string=\"true\">x"},
+        {"command": "/proj/not-a-path.py"},
+    ]
+    for number, tool_input in enumerate(inputs):
+        rows += [tool_use(str(number), "edit_file", **tool_input), tool_result(str(number), "Edited")]
+    write_jsonl(projects / "p" / "paths.jsonl", rows)
+    assert usage(home, "--report", "paths")["files"] == ["/proj/internal/handler.go", long_path]
+
+
+def test_report_normalises_dot_segments_and_keeps_apostrophes(home, projects):
+    write_jsonl(projects / "p" / "relative.jsonl", [
+        tool_use("a", "write_file", path="/proj/tools/../internal/handler.go"),
+        tool_result("a", "Written"),
+        tool_use("b", "edit_file", file_path="/proj/internal/handler.go"),
+        tool_result("b", "Edited"),
+        tool_use("c", "edit_file", file_path="/Users/me/it's app/a.kt"),
+        tool_result("c", "Edited"),
+    ])
+    assert usage(home, "--report", "relative")["files"] == ["/proj/internal/handler.go", "/Users/me/it's app/a.kt"]
+
+
 def test_report_keeps_only_the_last_twelve_denials(home, projects):
     rows = []
     for number in range(15):

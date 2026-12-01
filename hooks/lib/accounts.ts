@@ -818,5 +818,6 @@ export async function runAccountsCommand($: EngineInterface, command: AccountsCo
   }
   const added = await addAccount($, command.engine, command.name)
   if ('error' in added) return added.error
-  return loginInstructions(command.engine, command.name, added.account.dir!, await platformOf($))
+  const text = loginInstructions(command.engine, command.name, added.account.dir!, await platformOf($))
+  return (await accountsOf($, command.engine)).length >= 2 ? `${text}\nRotating several accounts on one engine may break that provider's plan terms; check them before relying on it.` : text
 }

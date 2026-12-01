@@ -13,7 +13,7 @@ import { listRuns } from './format'
 import { huntControllers } from './launch'
 import { homeOf } from './platform'
 import { NO_CONSENT } from './policy'
-import { controllers, hasConsent, hasConsentAll, needsEngineCheck, preflight, preflightText, readyEngines, stopHeadsNow, withoutUnconsentedOptIns } from './runtime'
+import { controllers, gate, hasConsent, hasConsentAll, needsEngineCheck, preflight, preflightText, readyEngines, stopHeadsNow, withoutUnconsentedOptIns } from './runtime'
 import { readMode, readRuns, updateMode, updateRuns } from './state'
 
 /** What the control tool needs to know about the Lead's defaults; `onChanged` refreshes whatever the host shows. */
@@ -30,8 +30,8 @@ export async function runControl($: EngineInterface, e: Readonly<Record<string, 
       const head = hydra?.isOn ? `Hydra on · ${headLine(hydra, defaultEngine)} · effort ${effortModeOf(hydra)}` : 'Hydra off'
 
       const home = await homeOf($)
-      const saved = home ? `\nReports: ${home}/.claude/hydra/heads/${await $.session.id()}/<head>.md (a hunt's in ${home}/.claude/hydra/hunts/${await $.session.id()}/<hunt>/)` : ''
-      return { result: `${head}\n${listRuns(visibleRuns(await readRuns($)), now, id => controllers.has(id))}${saved}` }
+      const saved = home ? `\nReports: ${home}/.claude/hydra/heads/${await $.session.id()}/<head>.md (hunt Heads: ${home}/.claude/hydra/hunts/${await $.session.id()}/<hunt>/<head>.md)` : ''
+      return { result: `${head} · ${gate.limit} slots\n${listRuns(visibleRuns(await readRuns($)), now, id => controllers.has(id), id => gate.position(id), gate.limit)}${saved}` }
     }
     if (action === 'stop') {
       const list = await readRuns($)

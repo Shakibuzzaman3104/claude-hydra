@@ -98,6 +98,16 @@ def tool_target(tool_input):
     return ""
 
 
+def edit_target(tool_input):
+    if not isinstance(tool_input, dict):
+        return ""
+    for key in ("file_path", "path"):
+        value = tool_input.get(key)
+        if isinstance(value, str) and value and not re.search(r"[\x00-\x1f\x7f\"<>]", value):
+            return os.path.normpath(value)
+    return ""
+
+
 def result_text(content):
     if isinstance(content, str):
         return content
@@ -132,16 +142,16 @@ def session_report(session_id, since_ms=0.0):
                     continue
                 if block.get("type") == "tool_use":
                     count += 1
-                    calls[block.get("id")] = (block.get("name", ""), tool_target(block.get("input")))
+                    calls[block.get("id")] = (block.get("name", ""), tool_target(block.get("input")), edit_target(block.get("input")))
                 elif block.get("type") == "tool_result":
-                    name, target = calls.get(block.get("tool_use_id"), ("", ""))
+                    name, target, edit = calls.get(block.get("tool_use_id"), ("", "", ""))
                     text = result_text(block.get("content"))
                     lower = text.lower().strip()
                     failure = block.get("is_error") is True or lower.startswith(("error", "permission denied", "requires permissions", "denied by", "not allowed", "blocked by", "deny rule", "outside workspace"))
                     if failure and any(mark in lower for mark in DENIAL_MARKS):
                         denied.append({"tool": name, "target": target, "text": text[:200]})
-                    elif not failure and name in EDIT_TOOLS and target and target not in files:
-                        files.append(target)
+                    elif not failure and name in EDIT_TOOLS and edit and edit not in files:
+                        files.append(edit)
     return {"usd": round(usd, 4), "files": files, "denied": denied[-12:], "toolCalls": count}
 
 

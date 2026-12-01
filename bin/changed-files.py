@@ -8,8 +8,7 @@ In a git repository the candidates are the modified and the new, non-ignored fil
 `--snapshot <dir>...` prints the uncommitted files under the folders and their sha1 (empty for files over 5 MB),
 at most 500, so a Head's report can tell its own edits from ones that were already there. `--compare <snapshot-file>
 <since-ms> <dir>...` prints the snapshot files that changed and still differ from git (`overwritten`), and the ones
-that are back to the committed version or gone (`reverted`), and the tracked files written since `since` that match
-the committed version now (`restored`): rewritten during the run, maybe with no change, maybe undoing an edit.
+that are back to the committed version (`reverted`) or gone (`deleted`). `restored` remains empty.
 """
 import hashlib
 import json
@@ -91,39 +90,23 @@ def snapshot(roots):
 
 
 def compare(snapshot_path, since_ms, roots):
-    """The snapshot files a Head changed and left changed, and the ones it put back to the committed version or deleted.
-
-    A tracked file written since `since` that is not modified now and was not in the snapshot goes to `restored`:
-    it was rewritten during the run and matches the committed version, which also covers a formatter that changed nothing.
-    """
+    """The snapshot files changed, put back to the committed version, or deleted."""
     with open(snapshot_path, encoding='utf-8') as file:
         before = json.load(file)
-    since = since_ms / 1000
-    uncommitted, modified, tracked, head_files = set(), set(), set(), set()
+    uncommitted = set()
     for root in roots:
         uncommitted.update(git_candidates(root) or [])
-        modified.update(git_listing(root, '-m') or [])
-        tracked.update(git_listing(root) or [])
-        head_files.update(git_head_files(root) or [])
     overwritten, reverted, deleted, restored = [], [], [], []
     for path, sha in sorted(before.items()):
-        if not os.path.isfile(path) and path not in head_files:
+        if not os.path.isfile(path):
             deleted.append(path)
-            continue
-        if path not in uncommitted or not os.path.isfile(path):
-            reverted.append(path)
             continue
         now = digest(path)
         if now is not None and now != sha:
-            overwritten.append(path)
-    for path in sorted(tracked - set(before) - modified):
-        if len(restored) >= LIMIT:
-            break
-        try:
-            if os.path.isfile(path) and os.stat(path).st_mtime >= since:
-                restored.append(path)
-        except OSError:
-            continue
+            if path not in uncommitted:
+                reverted.append(path)
+            else:
+                overwritten.append(path)
     return {'overwritten': overwritten[:LIMIT], 'reverted': reverted[:LIMIT], 'deleted': deleted[:LIMIT], 'restored': restored[:LIMIT]}
 
 

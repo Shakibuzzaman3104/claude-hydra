@@ -152,7 +152,7 @@ A Head is told that Hydra runs the check, so it does not have to (most Heads can
 What to know:
 - the check runs as you, with your environment, outside every Head's lockdown, and Claude Code's Bash prompt is not involved. Hydra asks once (`Run checks`) before the first one. It runs code the Head may have written (tests, build scripts), so the report adds `⚠ the check ran code this Head changed (…)` when the Head edited test or build files or a file the check names;
 - on a failure the check's output goes to the Head's model with the task. A test suite that prints secrets would send them;
-- one run of a check is limited to 10 minutes (`checkMinutes`, at most 10), and fix rounds come out of the Head's own `maxMinutes`. Stopping a Head while its check runs takes effect when the check ends;
+- one run of a check is limited to 10 minutes by default (`checkMinutes`, at most 30), and fix rounds come out of the Head's own `maxMinutes`. Stopping a Head while its check runs takes effect when the check ends;
 - Heads sharing a project see each other's edits, so Claude gives checks only to Heads whose result does not depend on another running Head.
 
 **Your code leaves your machine.** Each Head's task, and every file it reads, goes to the Head model through Command Code, CodeBuddy, Codex, Antigravity, WorkBuddy or OpenCode. Leave Hydra off in projects whose code must not leave your machine. A Head with shell access can still read a `.env` file through a command that doesn't name it (`grep -r KEY .`), so Claude avoids giving Heads a shell in projects with real secrets.
