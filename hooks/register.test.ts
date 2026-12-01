@@ -443,6 +443,13 @@ test('denies new files directly in every folder above the project, never inside 
   expect(rules.some(rule => rule.startsWith('Edit(//Users/me/app'))).toBe(false)
 })
 
+test('never denies a sibling that differs from the way down only by letter case', async () => {
+  const listings: Record<string, string[]> = { '/': ['home'], '/home': ['minhaz'], '/home/minhaz': ['Projects', 'projects', 'notes'] }
+  const rules = ancestorDenyRules(['/home/minhaz/Projects/beautics'], dir => listings[dir] ?? [])
+  expect(rules.filter(rule => rule.toLowerCase().startsWith('edit(//home/minhaz/projects'))).toEqual(['Edit(//home/minhaz/Projects/*)'])
+  expect(rules).toContain('Edit(//home/minhaz/notes/**)')
+})
+
 test('runs the write guard on every write and edit, quoting its paths for the shell', async () => {
   const command = guardCommand('/plug ins/hydra', "/Users/me/it's app")
   expect(command).toBe(`/usr/bin/env python3 -I '/plug ins/hydra/bin/head-guard.py' '/Users/me/it'\\''s app'`)

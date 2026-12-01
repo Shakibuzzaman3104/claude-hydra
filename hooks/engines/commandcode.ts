@@ -150,13 +150,15 @@ export const waysDown = (roots: readonly string[]) => {
 /**
  * Deny rules for every folder above the project and the `writeDirs`: each entry but the ways down, and any new
  * file directly in it. A new subfolder of an ancestor can't be named by a rule; the write guard denies those.
+ * Command Code matches rules ignoring case, so a sibling named like a way down in another case is left to the guard.
  */
 export const ancestorDenyRules = (roots: readonly string[], entriesOf: (dir: string) => readonly string[]) => {
   const rules: string[] = []
   for (const [base, names] of waysDown(roots)) {
     rules.push(`Edit(/${base}/*)`)
+    const down = new Set([...names].map(name => name.toLowerCase()))
     for (const name of entriesOf(base || '/')) {
-      if (names.has(name)) continue
+      if (down.has(name.toLowerCase())) continue
       const path = `${base}/${name}`.slice(1)
       rules.push(`Edit(//${path})`, `Edit(//${path}/**)`)
     }
