@@ -283,7 +283,7 @@ export const HYDRA_HELP = `🐉 Hydra: Claude leads, Heads (${ENGINES.map(name =
   /hydra effort=<level>  auto (Claude picks per Head) or off, low, medium, high, xhigh, max
   /hydra head=<model>    the model Heads run on
   /hydra engine=<name>   ${ENGINES.join(', ')}: the CLI Heads run on by default (Claude may send one Head to another ready engine); auto lets Claude pick per Head
-  /hydra engines=a,b     the only engines auto may use (implies engine=auto), e.g. engines=codex,codebuddy (agy is off by default: account risk, opt in here)
+  /hydra engines=a,b     the only engines auto may use (implies engine=auto), e.g. engines=codex,agy,codebuddy
                          A Head whose engine is at its usage limit or signed out moves to another model or ready engine on its own (headFallback setting).
   /hydra engines         which engines are installed and signed in, and what each is for
   /hydra accounts        several accounts per engine, switched on a usage limit: list, add <engine> [name], remove <engine> <name>, reset
@@ -301,12 +301,9 @@ Then add "refreshInterval": 2 to the statusLine block of ~/.claude/settings.json
 
 A full script is in the repo's examples/statusline.sh. Which engines the Heads run on and what they used is in the band above the prompt, /heads and /hydra-usage.`
 
-/** Shown before anyone turns on Antigravity Heads. */
-export const AGY_TERMS_WARNING = '⚠ Account risk: Google\'s Antigravity terms for personal plans do not support running agy inside third-party coding agents (Hydra is one) or rotating accounts, and Google has been suspending accounts for it, sometimes the whole Google account (Gmail, Drive, Play Console). Sign agy in with a separate Google account you can afford to lose, never your main one. Hydra keeps Antigravity off unless you accept this.'
-
 export const CONSENT_QUESTION = (headModel: string, engine: Engine = DEFAULT_ENGINE) =>
   engine === 'agy'
-    ? `${AGY_TERMS_WARNING}\n\nHydra hands each Head's task, and every file the Head reads, to the model Claude picks for it through the Antigravity CLI (Google: Gemini by default, or Claude and GPT-OSS models it serves), and Heads edit this project unattended (\`agy -p\` in Antigravity's terminal sandbox, locked down by Hydra's permission rules: writes only inside the project, no .git or existing .env, no network). Turn Hydra on?`
+    ? `Hydra hands each Head's task, and every file the Head reads, to the model Claude picks for it through the Antigravity CLI (Google: Gemini by default, or Claude and GPT-OSS models it serves), and Heads edit this project unattended (\`agy -p\` in Antigravity's terminal sandbox, locked down by Hydra's permission rules: writes only inside the project, no .git or existing .env, no network). Turn Hydra on?`
     : engine === 'codex'
     ? `Hydra hands each Head's task, and every file the Head reads, to ${headModel} through Codex (OpenAI, on your ChatGPT plan), and Heads edit this project unattended (\`codex exec\` in Codex's OS sandbox, locked down by Hydra's filesystem profile: writes only inside the project, no .git or .env, no network). Turn Hydra on?`
     : engine === 'opencode'
@@ -318,8 +315,6 @@ export const CONSENT_QUESTION = (headModel: string, engine: Engine = DEFAULT_ENG
     : `Hydra hands each Head's task, and every file the Head reads, to ${headModel} through Command Code, and Heads edit this project unattended (Command Code's --yolo, locked down by Hydra: nothing outside the project, no .git or .env, no shell unless Claude asks). Turn Hydra on?`
 
 export const CONSENT_YES = 'Turn Hydra on'
-
-export const OPT_IN_CONSENT_YES = 'I accept the risk, use Antigravity'
 
 export const CHECK_CONSENT_QUESTION = (check: string) =>
   `Claude asked Hydra to run an acceptance check after a Head finishes: \`${check.slice(0, 200)}\`. Hydra runs it in the project as you, outside the Head's lockdown and without asking again, and that runs code the Head may have just written (tests, build scripts). On a failure the Head is sent back with the check's last output, which goes to its model. Let Hydra run checks like this from now on?`
@@ -338,4 +333,4 @@ export const PROVIDER: Record<Engine, string> = {
 export const OPENCODE_WEAKER = 'OpenCode Heads are locked down by OpenCode\'s own permission rules only (no OS sandbox), so the lockdown is weaker than the other engines\'.'
 
 export const AUTO_CONSENT_QUESTION = (engines: readonly Engine[]) =>
-  `Hydra will let Claude route Heads across ${engines.map(engine => `${ENGINE_LABEL[engine]} (${PROVIDER[engine]})`).join(', ')}. Each Head's task, and every file it reads, goes to the model of the engine it picks, and Heads edit this project unattended inside that engine's lockdown (writes only in the project, no .git, .env files kept out where the engine can, no network where the engine can block it).${engines.includes('opencode') ? ` ${OPENCODE_WEAKER}` : ''}${engines.includes('agy') ? `\n\n${AGY_TERMS_WARNING}` : ''} Turn Hydra on?`
+  `Hydra will let Claude route Heads across ${engines.map(engine => `${ENGINE_LABEL[engine]} (${PROVIDER[engine]})`).join(', ')}. Each Head's task, and every file it reads, goes to the model of the engine it picks, and Heads edit this project unattended inside that engine's lockdown (writes only in the project, no .git, .env files kept out where the engine can, no network where the engine can block it).${engines.includes('opencode') ? ` ${OPENCODE_WEAKER}` : ''} Turn Hydra on?`

@@ -11,13 +11,12 @@ import type { EngineInterface } from 'claude-code'
 
 import type { HydraMode } from '../types'
 import { runControl } from '../hooks/lib/control'
-import { AUTO, DEFAULT_ENGINE, ENGINES, OPT_IN_ENGINES, isEngine } from '../hooks/lib/engines'
-import { AGY_TERMS_WARNING } from '../hooks/lib/policy'
+import { AUTO, DEFAULT_ENGINE, ENGINES, isEngine } from '../hooks/lib/engines'
 import type { Engine } from '../hooks/lib/engines'
 import { parseHunt } from '../hooks/lib/hunt'
 import { huntControllers, prepareHead, runHuntJob, runStructured, sweepHunts, vetHunt } from '../hooks/lib/launch'
 import type { Launch } from '../hooks/lib/launch'
-import { CHECK_CONSENT_KEY, consentKey, controllers, hasConsent, hasConsentAll, readyEngines, withoutUnconsentedOptIns } from '../hooks/lib/runtime'
+import { CHECK_CONSENT_KEY, consentKey, controllers, hasConsent, hasConsentAll, readyEngines } from '../hooks/lib/runtime'
 import { schemaProblem } from '../hooks/lib/schema'
 import type { Schema } from '../hooks/lib/schema'
 import { readMode, updateMode } from '../hooks/lib/state'
@@ -56,8 +55,7 @@ export function consentFromArgs(argv: readonly string[], store: JsonFile): strin
   if (bad.length > 0) return `Unknown engine(s): ${bad.join(', ')}. Engines: ${ENGINES.join(', ')}.`
   for (const engine of named as Engine[]) store.set(consentKey(engine), true)
   if (checks) store.set(CHECK_CONSENT_KEY, true)
-  const warning = named.some(name => OPT_IN_ENGINES.has(name as Engine)) ? `${AGY_TERMS_WARNING}\n` : ''
-  return `${warning}Hydra for Antigravity: ${[named.length ? `code may go to ${named.join(', ')}` : '', checks ? 'checks may run' : ''].filter(Boolean).join('; ')}. Saved in ${dataDir}.`
+  return `Hydra for Antigravity: ${[named.length ? `code may go to ${named.join(', ')}` : '', checks ? 'checks may run' : ''].filter(Boolean).join('; ')}. Saved in ${dataDir}.`
 }
 
 /** Turns Hydra on in auto mode the first time the Lead uses it: the ready engines it has consent for, asking once for the rest. */
@@ -65,7 +63,7 @@ async function ensureOn($: EngineInterface): Promise<HydraMode | { deny: string 
   const stored = await readMode($)
   if (stored?.isOn) return stored
   if (stored && !stored.isOn) return { deny: 'Hydra is off. Turn it back on with the control tool (action: "on").' }
-  const ready = await readyEngines($, (await withoutUnconsentedOptIns($, ENGINES)).kept)
+  const ready = await readyEngines($, ENGINES)
   if (ready.pool.length === 0) return { deny: `No Head engine is ready on this machine: ${ready.skipped.map(item => `${item.engine}: ${item.problem}`).join('; ')}` }
   const agreed: Engine[] = []
   for (const engine of ready.pool) if (await hasConsent($, DEFAULT_HEAD, false, engine)) agreed.push(engine)

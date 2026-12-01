@@ -137,8 +137,7 @@ test('uses the configured engine when it is ready, else whichever engines are', 
   // Auto setting: one ready engine runs alone, two or more are the pool, none shows the setup card.
   expect(onboardingPlan(AUTO, [second!])).toEqual({ kind: 'fixed', engine: second, isFallback: true })
   expect(onboardingPlan(AUTO, [third!, first!])).toEqual({ kind: 'auto', pool: [first, third] })
-  expect(onboardingPlan(AUTO, [...ENGINES])).toEqual({ kind: 'auto', pool: ENGINES.filter(engine => engine !== 'agy') })
-  expect(onboardingPlan(AUTO, ['agy'])).toEqual({ kind: 'fixed', engine: 'agy', isFallback: true })
+  expect(onboardingPlan(AUTO, [...ENGINES])).toEqual({ kind: 'auto', pool: [...ENGINES] })
   expect(onboardingPlan(AUTO, [])).toEqual({ kind: 'setup' })
   expect(onboardingPlan(first!, [])).toEqual({ kind: 'setup' })
   expect(onlyReadyNote('codex')).toBe(`Using ${ENGINE_LABEL.codex} (the only engine ready here).`)

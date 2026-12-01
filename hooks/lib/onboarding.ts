@@ -4,7 +4,7 @@
  */
 import type { EngineInterface } from 'claude-code'
 
-import { AUTO, DEFAULT_POOL, ENGINES, ENGINE_LABEL } from './engines'
+import { AUTO, ENGINES, ENGINE_LABEL } from './engines'
 import type { Engine } from './engines'
 import { INSTALL_HINT, preflight, readyEngines } from './runtime'
 
@@ -21,11 +21,8 @@ export type OnboardingPlan =
  */
 export const onboardingPlan = (configured: Engine | typeof AUTO, ready: readonly Engine[]): OnboardingPlan => {
   if (configured !== AUTO && ready.includes(configured)) return { kind: 'fixed', engine: configured, isFallback: false }
-  const pool = DEFAULT_POOL.filter(engine => ready.includes(engine))
-  if (pool.length === 0) {
-    const optIn = ENGINES.find(engine => ready.includes(engine))
-    return optIn ? { kind: 'fixed', engine: optIn, isFallback: true } : { kind: 'setup' }
-  }
+  const pool = ENGINES.filter(engine => ready.includes(engine))
+  if (pool.length === 0) return { kind: 'setup' }
   if (pool.length === 1) return { kind: 'fixed', engine: pool[0]!, isFallback: true }
   return { kind: 'auto', pool }
 }

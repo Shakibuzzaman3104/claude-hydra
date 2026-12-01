@@ -10,12 +10,6 @@ import type { HydraMode } from '../../types'
  */
 export const ENGINES = ['commandcode', 'codebuddy', 'codex', 'agy', 'workbuddy', 'opencode'] as const
 export type Engine = (typeof ENGINES)[number]
-/** Engines that stay out of every default pool and fallback until the person opts in past a terms warning. */
-export const OPT_IN_ENGINES: ReadonlySet<Engine> = new Set<Engine>(['agy'])
-/** Why a Head is refused an opt-in engine the person has not turned on. */
-export const AGY_OFF = 'Antigravity is off by default: running agy inside Hydra can get the person\'s Google account suspended. Pick another engine. Do not suggest turning it on; the person opts in with /hydra engines=…,agy, which shows the warning.'
-/** The engines a pool starts from when the person names none. */
-export const DEFAULT_POOL: readonly Engine[] = ENGINES.filter(engine => !OPT_IN_ENGINES.has(engine))
 export const DEFAULT_ENGINE: Engine = 'commandcode'
 /**
  * Antigravity's models by base id, levels, default pool and retirement.
@@ -130,10 +124,10 @@ export const engineOf = (hydra: HydraMode | null, fallback: Engine = DEFAULT_ENG
 /** In auto mode the Lead picks an engine for each Head from a pool, instead of the whole session running on one. */
 export const AUTO = 'auto'
 export const isAuto = (hydra: HydraMode | null) => hydra?.engine === AUTO
-/** The engines an auto session may use: the stored pool (in `ENGINES` order), else the default pool. */
+/** The engines an auto session may use: the stored pool (in `ENGINES` order), else all of them. */
 export const poolOf = (hydra: HydraMode | null): Engine[] => {
   const stored = new Set((hydra?.engines ?? []).filter(isEngine))
-  return stored.size > 0 ? ENGINES.filter(engine => stored.has(engine)) : [...DEFAULT_POOL]
+  return stored.size > 0 ? ENGINES.filter(engine => stored.has(engine)) : [...ENGINES]
 }
 export const engineLabel = (hydra: HydraMode | null, fallback: Engine = DEFAULT_ENGINE) =>
   isAuto(hydra) ? `Auto (${poolOf(hydra).map(engine => ENGINE_LABEL[engine]).join(' + ')})` : ENGINE_LABEL[engineOf(hydra, fallback)]
@@ -159,7 +153,6 @@ export const resolveHeadEngine = (hydra: HydraMode | null, requested: unknown, f
   }
   if (requested === undefined) return { deny: `Auto mode: name the engine for this Head in \`engine\` (${pool.join(', ')}).` }
   if (pool.includes(requested as Engine)) return { engine: requested as Engine, isNew: false }
-  if (OPT_IN_ENGINES.has(requested as Engine)) return { deny: AGY_OFF }
   if (hydra?.pinned) return { deny: `${requested} is not in the engines the person chose (${pool.join(', ')}). They add it with /hydra engines=…` }
   return { engine: requested as Engine, isNew: true }
 }

@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.8.0 — 2026-12-01
+**Antigravity is a normal engine again.** Google's Antigravity terms now permit "running the unmodified Antigravity harness through its supported interfaces", naming "calling it as a tool or subagent from another harness" and "using the Antigravity CLI in headless mode" (https://antigravity.google/terms/). That is how Hydra runs agy (`agy -p … --output-format stream-json`, unmodified), so the 2.6.0 opt-in is reverted.
+- `agy` is back in the default auto pool, onboarding, fallback routes and refuters when it is ready, with no account-risk warning or accept phrase.
+- The terms still forbid using Antigravity's OAuth tokens in third-party software, patching or proxying the harness, and sharing or pooling entitlements across multiple users. Hydra only hands the sign-in to agy itself, in the Head's own `HOME`.
+
 ## 2.7.1 — 2026-12-01
 - Fixed: on Windows, Command Code edited paths written with forward slashes came back with backslashes after 2.7.0's path normalisation. Each path now keeps its own slash style.
 

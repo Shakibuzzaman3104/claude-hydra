@@ -7,13 +7,13 @@ import type { EngineInterface } from 'claude-code'
 import { headLine, hideFinished, visibleRuns } from './accounts'
 import { EFFORTS, effortModeOf, isEffortMode } from './effort'
 import type { EffortMode } from './effort'
-import { AUTO, DEFAULT_POOL, ENGINES, engineLabel, engineOf, headModelFor, isAuto, isEngine, isModelFor, parseEngineList, poolOf } from './engines'
+import { AUTO, ENGINES, engineLabel, engineOf, headModelFor, isAuto, isEngine, isModelFor, parseEngineList, poolOf } from './engines'
 import type { Engine } from './engines'
 import { listRuns } from './format'
 import { huntControllers } from './launch'
 import { homeOf } from './platform'
 import { NO_CONSENT } from './policy'
-import { controllers, gate, hasConsent, hasConsentAll, needsEngineCheck, preflight, preflightText, readyEngines, stopHeadsNow, withoutUnconsentedOptIns } from './runtime'
+import { controllers, gate, hasConsent, hasConsentAll, needsEngineCheck, preflight, preflightText, readyEngines, stopHeadsNow } from './runtime'
 import { readMode, readRuns, updateMode, updateRuns } from './state'
 
 /** What the control tool needs to know about the Lead's defaults; `onChanged` refreshes whatever the host shows. */
@@ -58,7 +58,7 @@ export async function runControl($: EngineInterface, e: Readonly<Record<string, 
     } else if ((action === 'on' || action === 'effort') && (String(e.engine) === AUTO || Array.isArray(e.engines) || (isAuto(stored) && e.engine === undefined) || (action === 'on' && !stored?.isOn && !stored?.pinned && isAutoDefault && e.engine === undefined))) {
       const listed = Array.isArray(e.engines) ? parseEngineList(e.engines.map(String).join(',')) : undefined
       if (listed && (listed.bad.length > 0 || listed.engines.length === 0)) return { deny: `engines must be some of: ${ENGINES.join(', ')}.` }
-      const wanted = listed ? listed.engines : (await withoutUnconsentedOptIns($, isAuto(stored) ? poolOf(stored) : [...DEFAULT_POOL])).kept
+      const wanted = listed ? listed.engines : isAuto(stored) ? poolOf(stored) : [...ENGINES]
       const effort = typeof e.effort === 'string' ? e.effort : undefined
       if (effort !== undefined && !isEffortMode(effort)) return { deny: `effort must be auto or one of: ${EFFORTS.join(', ')}.` }
       let pool: Engine[] = wanted
