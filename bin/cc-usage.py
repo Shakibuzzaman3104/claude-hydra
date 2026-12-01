@@ -7,7 +7,9 @@ Sums Command Code spend (usage.costUsd) from ~/.commandcode/projects over rollin
 for one session with --session <id>, or reports one session's cost, edited files and denied calls with --report <id> [since-ms].
 """
 import json
+import ntpath
 import os
+import posixpath
 import re
 import sys
 import time
@@ -104,7 +106,7 @@ def edit_target(tool_input):
     for key in ("file_path", "path"):
         value = tool_input.get(key)
         if isinstance(value, str) and value and not re.search(r"[\x00-\x1f\x7f\"<>]", value):
-            return os.path.normpath(value)
+            return (ntpath if "\\" in value or re.match(r"^[A-Za-z]:", value) else posixpath).normpath(value)
     return ""
 
 

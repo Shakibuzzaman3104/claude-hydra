@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.7.1 — 2026-12-01
+- Fixed: on Windows, Command Code edited paths written with forward slashes came back with backslashes after 2.7.0's path normalisation. Each path now keeps its own slash style.
+
 ## 2.7.0 — 2026-12-01
 Fixes for the problems logged since 2.5.0, plus a Linux lockdown bug reported by a user. Unit-tested throughout (596 plugin tests, 114 Python tests).
 
